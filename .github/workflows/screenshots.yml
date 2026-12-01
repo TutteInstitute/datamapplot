@@ -109,6 +109,13 @@ jobs:
             browsers: chromium firefox
             browser-projects: --project=chromium --project=firefox
             snapshot-suffix: win32
+          # macOS reuses the Linux-generated pages (the HTML is platform independent).
+          - os: macos-latest
+            python-version: "3.11"
+            os-key: linux
+            browsers: chromium firefox
+            browser-projects: --project=chromium --project=firefox
+            snapshot-suffix: darwin
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
