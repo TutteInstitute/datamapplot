@@ -1,4 +1,4 @@
-import { test, expect, Page } from '@playwright/test';
+import { test, expect, Page } from '../utils/fixtures';
 import { waitForDeckGL, waitForCanvas } from '../utils/canvas';
 
 // Tests for the touch tap-to-inspect card: tapping a point shows its hover
@@ -294,7 +294,7 @@ test.describe('Tap-to-inspect', () => {
   test('action button triggers on_click', async ({ page }, testInfo) => {
     test.skip(
       testInfo.project.name !== 'mobile-chrome',
-      'popup handling is only reliable on mobile-chrome'
+      'one touch project covers the on_click wiring'
     );
     const cal = await calibrateTouch(page);
     const { point } = await findTapTargets(page);
@@ -303,12 +303,20 @@ test.describe('Tap-to-inspect', () => {
     const card = page.locator(CARD);
     await expect(card).toBeVisible();
 
-    const [popup] = await Promise.all([
-      page.waitForEvent('popup', { timeout: 30_000 }),
-      tapElement(page, cal, '.tap-inspect-action'),
-    ]);
-    expect(popup).toBeTruthy();
-    await popup.close();
+    // Record window.open rather than opening a real popup: on slow runners a
+    // touch tap that spawns a popup could stall the tap or popup.close()
+    // until the test timed out.
+    await page.evaluate(() => {
+      (window as any).__opened = [];
+      window.open = ((url?: string | URL) => {
+        (window as any).__opened.push(String(url));
+        return null;
+      }) as typeof window.open;
+    });
+    await tapElement(page, cal, '.tap-inspect-action');
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__opened), { timeout: 30_000 })
+      .toEqual([expect.stringContaining('google.com/search?q=')]);
   });
 
   test('mouse hover and click are unchanged on desktop', async ({ page }, testInfo) => {

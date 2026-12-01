@@ -1,4 +1,4 @@
-import { test, expect, Page } from '@playwright/test';
+import { test, expect, Page } from '../utils/fixtures';
 import { waitForDeckGL } from '../utils/canvas';
 
 // Every built-in widget on one map, in light (Roboto) and dark (Playfair

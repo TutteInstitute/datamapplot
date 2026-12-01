@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../utils/fixtures';
 import { waitForDeckGL, waitForCanvas } from '../utils/canvas';
 
 test.describe('Arxiv ML Canvas Tests', () => {
