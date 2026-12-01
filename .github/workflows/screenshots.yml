@@ -109,6 +109,13 @@ jobs:
             browsers: chromium firefox
             browser-projects: --project=chromium --project=firefox
             snapshot-suffix: win32
+          # macOS reuses the Linux-generated pages (the HTML is platform independent).
+          - os: macos-latest
+            python-version: "3.11"
+            os-key: linux
+            browsers: chromium firefox
+            browser-projects: --project=chromium --project=firefox
+            snapshot-suffix: darwin
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,6 +126,8 @@ jobs:
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           python-version: ${{ matrix.python-version }}
+          # This job never runs uv, so there is no cache to save.
+          enable-cache: false
 
       - name: Download generated interactive HTML
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

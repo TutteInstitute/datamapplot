@@ -132,8 +132,7 @@ function loadPointDataLayer() {
       {% endif %}
 
       document.getElementById("loading").style.display = "none";
-      updateProgressBar('point-data-progress', 100);
-      checkAllDataLoaded();
+      markDataLoaded('point-data-progress');
       
       {% if enable_lasso_selection %}
       const lassoSelector = new LassoSelectionTool(datamap);
@@ -175,8 +174,7 @@ function loadColorData() {
       document.dispatchEvent(new CustomEvent('datamapColorDataLoaded', { detail: { colorData } }));
 
       document.getElementById("loading").style.display = "none";
-      updateProgressBar('color-data-progress', 100);
-      checkAllDataLoaded();
+      markDataLoaded('color-data-progress');
 
       {% if not use_widget_system %}
       // Legacy colormap selector (only when not using widgets)
@@ -220,8 +218,7 @@ function loadEdgeData() {
       });
 
       document.getElementById("loading").style.display = "none";
-      updateProgressBar('edge-data-progress', 100);
-      checkAllDataLoaded();
+      markDataLoaded('edge-data-progress');
     }
   };
 }
@@ -281,8 +278,7 @@ function loadLabelDataLayer() {
       document.dispatchEvent(new CustomEvent('datamapLabelsLoaded', { detail: { labelData } }));
       
       document.getElementById("loading").style.display = "none";
-      updateProgressBar('label-data-progress', 100);
-      checkAllDataLoaded();
+      markDataLoaded('label-data-progress');
     }
   };
 }
@@ -384,8 +380,7 @@ function loadMetaData() {
         });
       }
       
-      updateProgressBar('meta-data-progress', 100);
-      checkAllDataLoaded();
+      markDataLoaded('meta-data-progress');
     }
   };
 }
@@ -408,8 +403,7 @@ function loadHistogramBinData() {
         {{ parse_json_data(inline_data) }}
         const histogramBinData = parsedData;
         resolve(histogramBinData);
-        updateProgressBar('histogram-bin-data-progress', 100);
-        checkAllDataLoaded();
+        markDataLoaded('histogram-bin-data-progress');
       }
     };
   });
@@ -431,8 +425,7 @@ function loadHistogramIndexData() {
         const histogramIndexData = await simpleArrowParser(data[0].chunkData);
         {% endif %}
         resolve(histogramIndexData);
-        updateProgressBar('histogram-index-data-progress', 100);
-        checkAllDataLoaded();
+        markDataLoaded('histogram-index-data-progress');
       }
     };
   });
