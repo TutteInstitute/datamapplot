@@ -58,10 +58,27 @@ function updateProgressBar(id, progress) {
   }
 }
 
+// Streaming progress can read 100% before a loader has finished processing its
+// data, so completion is tracked explicitly rather than inferred from bar widths.
+const expectedDataStreams = [
+  'point-data-progress', 'label-data-progress', 'meta-data-progress',
+  {%- if enable_histogram %} 'histogram-bin-data-progress', 'histogram-index-data-progress',{% endif %}
+  {%- if enable_colormap_selector %} 'color-data-progress',{% endif %}
+  {%- if edge_bundle %} 'edge-data-progress',{% endif %}
+];
+const completedDataStreams = new Set();
+let datamapDataLoadedDispatched = false;
+function markDataLoaded(id) {
+  updateProgressBar(id, 100);
+  completedDataStreams.add(id);
+  checkAllDataLoaded();
+}
+
 function checkAllDataLoaded() {
-  const progressBars = document.querySelectorAll('.datamapplot-progress-bar-fill');
-  const allLoaded = Array.from(progressBars).every(bar => bar.style.width === '100%');
+  if (datamapDataLoadedDispatched) return;
+  const allLoaded = expectedDataStreams.every(id => completedDataStreams.has(id));
   if (allLoaded) {
+    datamapDataLoadedDispatched = true;
     const loadingEl = document.getElementById("loading");
     const progressEl = document.getElementById("progress-container");
     if (loadingEl) loadingEl.style.display = "none";

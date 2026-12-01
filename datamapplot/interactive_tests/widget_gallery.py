@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 import datamapplot
 from datamapplot.selection_handlers import DisplaySample, ExportSelection, Histogram
@@ -91,7 +92,8 @@ def gallery_widgets(published, coarse, citations):
             }
         ),
         datamapplot.HistogramWidget(
-            histogram_data=published, histogram_title="Published"
+            histogram_data=pd.Series(coarse, dtype="category"),
+            histogram_title="Field",
         ),
         datamapplot.MiniMapWidget(),
         datamapplot.LogoWidget(logo=LOGO, logo_width=120),
