@@ -303,7 +303,7 @@ def download_and_encode_font(fontname):
     api_fontname = fontname.replace(" ", "+")
     print(f"  Fetching font: {fontname}")
     api_response = requests.get(
-        f"https://fonts.googleapis.com/css?family={api_fontname}:black,extrabold,bold,demibold,semibold,medium,regular,light,thin,italic",
+        f"https://fonts.googleapis.com/css?family={api_fontname}:black,extrabold,bold,demibold,semibold,medium,regular,light,extralight,thin,italic",
         timeout=10,
     )
     if api_response.ok:

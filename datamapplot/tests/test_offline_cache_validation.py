@@ -296,6 +296,27 @@ class TestInteractivePlotWithStaleCache(unittest.TestCase):
         )
         self.assertIsInstance(fig, datamapplot.interactive_rendering.InteractiveFigure)
 
+    def test_label_font_weights_use_cached_faces(self):
+        faces = [dict(FONT_CACHE["Roboto"][0], weight=w) for w in ("400", "800")]
+        with (self.data_directory / "datamapplot_fonts_encoded.json").open("w") as f:
+            json.dump({"Roboto": faces}, f)
+        with patch("requests.Session.request", side_effect=AssertionError("network used")):
+            fig = datamapplot.create_interactive_plot(
+                self.data_coords,
+                self.labels,
+                np.repeat("All", len(self.labels)),
+                label_font_weights=[400, 800],
+                inline_data=False,
+                offline_data_path=self.data_directory / "weights",
+                offline_mode=True,
+                offline_mode_js_data_file=self.js_cache_file(_current_js_cache()),
+            )
+        html = str(fig)
+        self.assertNotIn("fonts.googleapis.com", html)
+        self.assertIn("font-weight: 400;", html)
+        self.assertIn("font-weight: 800;", html)
+        self.assertIn("labelFontWeights: [400, 800]", html)
+
 
 class TestOfflineFontHandling(unittest.TestCase):
     """Fonts degrade gracefully, but no longer silently."""

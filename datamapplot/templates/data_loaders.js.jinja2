@@ -242,7 +242,7 @@ function loadLabelDataLayer() {
       
       datamap.labelData = labelData;
       
-      datamap.addLabels(
+      await datamap.addLabels(
         {% if enable_topic_tree %}
         labelData.filter((d) => !(d.id && d.id.endsWith('-1')))
         {% else %}
@@ -255,8 +255,9 @@ function loadLabelDataLayer() {
           textOutlineWidth: {{ text_outline_width }},
           textOutlineColor: {{ text_outline_color }},
           textBackgroundColor: {{ text_background_color }},
-          fontFamily: "{{ font_family }}",
-          fontWeight: {{ font_weight }},
+          fontFamily: {{ font_family | tojson }},
+          fontWeight: {{ font_weight | tojson }},
+          labelFontWeights: {{ label_font_weights | tojson }},
           lineSpacing: {{ line_spacing }},
           textCollisionSizeScale: {{ text_collision_size_scale }},
           noiseLabel: "{{ noise_label }}",
