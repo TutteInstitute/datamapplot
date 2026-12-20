@@ -156,28 +156,30 @@ class WidgetRegistry {
   }
 }
 
-function isFontLoaded(fontName) {
-  return document.fonts.check(`12px "${fontName}"`);
-}
-
-// Function to wait for a font to load
-function waitForFont(fontName, maxWait = 500) {
-  return new Promise((resolve, reject) => {
-    if (isFontLoaded(fontName)) {
-      resolve();
-    } else {
-      const startTime = Date.now();
-      const interval = setInterval(() => {
-        if (isFontLoaded(fontName)) {
-          clearInterval(interval);
-          resolve();
-        } else if (Date.now() - startTime > maxWait) {
-          clearInterval(interval);
-          reject(new Error(`Font ${fontName} did not load within ${maxWait}ms`));
-        }
-      }, 50);
+async function loadLabelFonts(fontFamily, charactersByWeight) {
+  // Supply the actual characters so unicode-range subsets load before deck.gl
+  // rasterizes and caches the glyphs. Never block the map on a failed font.
+  const loads = Array.from(charactersByWeight, async ([weight, characters]) => {
+    try {
+      await document.fonts.load(`${weight} 64px ${fontFamily}`, [...characters].join(''));
+    } catch (err) {
+      console.warn('Could not load label font', fontFamily, weight, err);
     }
   });
+  let timer;
+  try {
+    await Promise.race([
+      Promise.all(loads),
+      new Promise(resolve => {
+        timer = setTimeout(() => {
+          console.warn('Timed out loading label fonts, using available fonts.');
+          resolve();
+        }, 5000);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function getInitialViewportSize() {
@@ -650,7 +652,7 @@ class DataMap {
     this.deckgl.setProps({ layers: [...this.layers] });
   }
 
-  addLabels(labelData, {
+  async addLabels(labelData, {
     labelTextColor = d => [d.r, d.g, d.b],
     textMinPixelSize = 18,
     textMaxPixelSize = 36,
@@ -659,13 +661,14 @@ class DataMap {
     textBackgroundColor = [255, 255, 255, 64],
     fontFamily = "Roboto",
     fontWeight = 900,
+    labelFontWeights = null,
     lineSpacing = 0.95,
     textCollisionSizeScale = 3.0,
     noiseLabel = "Unlabelled",
     pickable = false,
   }) {
 
-    const numLabels = labelData.length;
+    const data = labelData.filter(d => d.label !== noiseLabel);
     this.labelTextColor = labelTextColor;
     this.textMinPixelSize = textMinPixelSize;
     this.textMaxPixelSize = textMaxPixelSize;
@@ -677,12 +680,23 @@ class DataMap {
     this.lineSpacing = lineSpacing;
     this.textCollisionSizeScale = textCollisionSizeScale;
 
-    waitForFont(this.fontFamily);
+    const charactersByWeight = new Map();
+    if (labelFontWeights) {
+      for (const row of data) {
+        const weight = labelFontWeights[row.layerIdx ?? 0];
+        if (!charactersByWeight.has(weight)) charactersByWeight.set(weight, new Set());
+        const chars = charactersByWeight.get(weight);
+        for (const char of row.label || '') chars.add(char);
+      }
+      await loadLabelFonts(fontFamily, charactersByWeight);
+      if (charactersByWeight.size === 1) {
+        this.fontWeight = charactersByWeight.keys().next().value;
+      }
+    }
 
-    this.labelLayer = new deck.TextLayer({
+    const props = {
       id: 'labelLayer',
-      // Only add labels with valid x positions.
-      data: labelData.filter(d => d.label !== noiseLabel),
+      data,
       pickable: pickable,
       getPosition: d => [d.x, d.y],
       getText: d => d.label,
@@ -714,11 +728,13 @@ class DataMap {
         sizeMinPixels: this.textMinPixelSize * 2
       },
       extensions: [new deck.CollisionFilterExtension()],
-      instanceCount: numLabels,
       parameters: {
         depthTest: false
       }
-    });
+    };
+    this.labelLayer = charactersByWeight.size > 1
+      ? MultiWeightTextLayer.create(props, labelFontWeights, charactersByWeight)
+      : new deck.TextLayer(props);
 
     this.layers.push(this.labelLayer);
     this.layers.sort((a, b) => getLayerIndex(a) - getLayerIndex(b));

@@ -4,14 +4,16 @@
 {%- endif %}
 
 {%- if google_font %}
+{%- if not offline_mode %}
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link
   href="https://fonts.googleapis.com/css2?family={{ google_font }}&display=swap"
   rel="stylesheet"
 />
+{%- endif %}
 {{ google_font_data }}
-{%- if google_tooltip_font %}
+{%- if google_tooltip_font and not offline_mode %}
 <link
   href="https://fonts.googleapis.com/css2?family={{ google_tooltip_font }}&display=swap"
   rel="stylesheet"

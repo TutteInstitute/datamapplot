@@ -346,6 +346,37 @@ class TestRenderHtmlBasic:
         validation = validate_html_structure(html_content)
         assert validation["is_valid"], f"HTML validation failed: {validation}"
 
+    def test_label_font_weight_fixture(self, simple_point_data, html_dir, monkeypatch):
+        """Overlapping labels for the Playwright collision and search test."""
+        monkeypatch.setattr(
+            "datamapplot.interactive_helpers.can_reach_google_fonts", lambda **kw: False
+        )
+        simple_point_data[["r", "g", "b"]] = np.uint8(128)
+        labels = pd.DataFrame(
+            {
+                "label": ["Atlas\nCafé", "Café\nAtlas"],
+                "x": 0.0,
+                "y": 0.0,
+                "size": 20,
+                "r": [255, 0],
+                "g": 0,
+                "b": [0, 255],
+                "a": 255,
+                "layerIdx": [0, 1],
+                "relatedPoints": [[0], [1]],
+            }
+        )
+        html = render_html(
+            simple_point_data,
+            labels,
+            enable_search=True,
+            font_family="sans-serif",
+            label_font_weights=[400, 900],
+        )
+        assert "class MultiWeightTextLayer" in html
+        html_dir.mkdir(exist_ok=True)
+        (html_dir / "label_weights.html").write_text(html, encoding="utf-8")
+
     def test_render_html_scroll_zoom_speed(self, simple_point_data, simple_label_data):
         """scroll_zoom_speed threads into the DataMap controller config."""
         # Default preserves the previous hard-coded behaviour.
@@ -726,6 +757,53 @@ class TestCreateInteractivePlot:
             priorities.setdefault(r["layerIdx"], []).append(r["collision_priority"])
         # layerIdx 0 = finest, 2 = coarsest; coarsest must rank highest.
         assert min(priorities[2]) > max(priorities[1]) > max(priorities[0])
+
+    @pytest.mark.parametrize("topic_tree", [True, False])
+    def test_label_weights_follow_input_order(self, topic_tree, monkeypatch):
+        monkeypatch.setattr(
+            "datamapplot.interactive_helpers.get_google_font_for_embedding",
+            lambda *args, **kwargs: "<style>@font-face {font-weight: 300;}</style>",
+        )
+        plot = datamapplot.create_interactive_plot(
+            *self._three_layer_inputs(),
+            label_font_weights=np.array([300, 600, 600]),
+            enable_topic_tree=topic_tree,
+            hierarchical_collision_priority=False,
+        )
+        html = str(plot)
+        assert "labelFontWeights: [300, 600, 600]" in html
+        assert "Roboto:wght@600&display=swap" in html
+        assert "class MultiWeightTextLayer" in html
+        records = decode_inline_label_data(html)
+        assert all("collision_priority" not in r for r in records)
+        levels = {r["label"]: r["layerIdx"] for r in records}
+        assert (levels["fine-0"], levels["mid-A"], levels["root"]) == (0, 1, 2)
+
+    @pytest.mark.parametrize("weights", [None, (700, 700, 700)])
+    def test_uniform_label_weight_uses_stock_layer(self, weights, monkeypatch):
+        monkeypatch.setattr(
+            "datamapplot.interactive_helpers.can_reach_google_fonts", lambda **kw: False
+        )
+        plot = datamapplot.create_interactive_plot(
+            *self._three_layer_inputs(), label_font_weights=weights, font_weight="bold"
+        )
+        html = str(plot)
+        assert "class MultiWeightTextLayer" not in html
+        assert 'fontWeight: "bold"' in html
+        assert f"labelFontWeights: {json.dumps(weights)}" in html
+
+    @pytest.mark.parametrize(
+        "weights",
+        [
+            400, "300", [400], [400, 600, 900, 900],
+            [300, 0, 900], [300, 601.5, 900], [300, True, 900], [300, 600, 1001],
+        ],
+    )
+    def test_invalid_label_weights(self, weights):
+        with pytest.raises(ValueError, match="label_font_weights"):
+            datamapplot.create_interactive_plot(
+                *self._three_layer_inputs(), label_font_weights=weights
+            )
 
     def test_hierarchical_priority_can_be_disabled(self):
         """The escape hatch reproduces the legacy size-only behavior (no column)."""

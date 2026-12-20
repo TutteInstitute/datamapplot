@@ -55,6 +55,7 @@ from datamapplot.interactive_helpers import (
     compute_point_scaling,
     compute_collision_priority,
     compute_label_scaling,
+    validate_label_font_weights,
     get_style_config,
     get_widget_theme,
     get_label_text_color,
@@ -563,6 +564,7 @@ def render_html(
     density_overview_n_levels=None,
     density_overview_crossfade_range=None,
     density_overview_n_jobs=None,
+    label_font_weights=None,
 ):
     """Given data about points, and data about labels, render to an HTML file
     using Deck.GL to provide an interactive plot that can be zoomed, panned
@@ -624,6 +626,14 @@ def render_html(
         The font weight to use for the text labels within the plot. Either weight
         specification such as "thin", "normal", or "bold" or an integer value
         between 0 (ultra-thin) and 1000 (ultra-black).
+
+    label_font_weights: sequence of int or None (optional, default=None)
+        Override the label font weight for each hierarchy level. Supply one
+        CSS weight (1 to 1000) per level, indexed by the zero-based
+        ``layerIdx`` column of ``label_dataframe`` (finest first). Without
+        ``layerIdx`` the labels form one level. For example, ``[400, 700]``
+        renders fine labels in regular and coarse labels in bold. For offline
+        plots, include the required weights in the font cache.
 
     tooltip_font_family: str (optional default="Roboto")
         The font family to use in tooltips/hover text. If the font family is a
@@ -1069,6 +1079,11 @@ def render_html(
         An interactive figure with hover, pan, and zoom. This will display natively
         in a notebook, and can be saved to an HTML file via the `save` method.
     """
+    if label_font_weights is not None:
+        label_font_weights = validate_label_font_weights(
+            label_font_weights, label_layers, label_dataframe
+        )
+
     # Compute bounds for initial view
     bounds = compute_percentile_bounds(
         point_dataframe[["x", "y"]].values,
@@ -1539,6 +1554,7 @@ def render_html(
             enable_tap_to_inspect=enable_tap_inspect,
             enable_drawers=enable_drawers,
             widget_js_dependencies=widget_js_deps,
+            multi_weight_labels=len(set(label_font_weights or [])) > 1,
         ),
         "css_dependency_srcs": get_css_dependency_sources(
             minify_deps,
@@ -1573,6 +1589,7 @@ def render_html(
         other_font_families,
         offline_mode,
         offline_mode_font_data_file,
+        label_font_weights=label_font_weights,
     )
     api_fontname = font_result["api_fontname"]
     font_data = font_result["font_data"]
@@ -1645,6 +1662,7 @@ def render_html(
         text_background_color=text_background_color,
         font_family=font_family,
         font_weight=font_weight,
+        label_font_weights=label_font_weights,
         text_collision_size_scale=text_collision_size_scale,
         cluster_boundary_polygons="polygon" in label_dataframe.columns,
         cluster_boundary_line_width=cluster_boundary_line_width,

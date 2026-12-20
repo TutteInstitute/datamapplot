@@ -16,7 +16,7 @@ import json
 import re
 import warnings
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -231,6 +231,7 @@ def get_js_dependency_sources(
     enable_tap_to_inspect=False,
     enable_drawers=False,
     widget_js_dependencies=None,
+    multi_weight_labels=False,
 ):
     """
     Gather the necessary JavaScript dependency files for embedding in the HTML template.
@@ -257,6 +258,8 @@ def get_js_dependency_sources(
         Whether to include JS dependencies for drawer panels.
     widget_js_dependencies : set, optional
         Set of widget dependency names to include (e.g., {"selection_control", "minimap"}).
+    multi_weight_labels : bool, optional
+        Include the shared font atlas for labels with different weights.
 
     Returns
     -------
@@ -267,6 +270,9 @@ def get_js_dependency_sources(
     static_dir = Path(__file__).resolve().parent / "static" / "js"
     js_dependencies = ["datamap.js", "data_selection_manager.js"]
     js_dependencies_src = {}
+
+    if multi_weight_labels:
+        js_dependencies.append("multi_weight_text_layer.js")
 
     if enable_histogram:
         js_dependencies.append("d3_histogram.js")
@@ -2111,6 +2117,44 @@ def compute_point_scaling(point_dataframe, bounds, point_size_scale=None):
     return magic_number, point_size, point_dataframe
 
 
+def validate_label_font_weights(weights, label_layers, label_dataframe):
+    """Validate against the original layer order, including empty levels."""
+    if (
+        isinstance(weights, (str, bytes))
+        or not isinstance(weights, (Sequence, np.ndarray))
+        or (isinstance(weights, np.ndarray) and weights.ndim != 1)
+    ):
+        raise ValueError("label_font_weights must be a sequence of integer weights")
+
+    if label_layers is not None:
+        n_layers = len(label_layers)
+    elif "layerIdx" in label_dataframe and not label_dataframe.empty:
+        indices = label_dataframe["layerIdx"]
+        if (
+            not pd.api.types.is_integer_dtype(indices)
+            or indices.isna().any()
+            or indices.min() < 0
+        ):
+            raise ValueError(
+                "label_font_weights requires non-negative integer layerIdx values"
+            )
+        n_layers = int(indices.max()) + 1
+    else:
+        n_layers = 1
+
+    if len(weights) != n_layers:
+        raise ValueError(
+            f"label_font_weights must have one weight per label layer "
+            f"(expected {n_layers}, got {len(weights)})"
+        )
+    if any(
+        isinstance(w, bool) or not isinstance(w, (int, np.integer)) or not 1 <= w <= 1000
+        for w in weights
+    ):
+        raise ValueError("label_font_weights must contain integers between 1 and 1000")
+    return [int(w) for w in weights]
+
+
 def compute_collision_priority(label_dataframe, priority_range=900.0):
     """Spread label collision priorities across hierarchy layers.
 
@@ -3208,6 +3252,7 @@ def prepare_fonts(
     other_font_families,
     offline_mode,
     offline_mode_font_data_file,
+    label_font_weights=None,
 ):
     """
     Prepare font data for embedding in HTML.
@@ -3222,6 +3267,8 @@ def prepare_fonts(
         Whether offline mode is enabled.
     offline_mode_font_data_file : str or Path or None
         Path to the cached font data file.
+    label_font_weights : list of int or None
+        Additional weights to request from the Google Fonts CSS2 stylesheet.
 
     Returns
     -------
@@ -3238,6 +3285,12 @@ def prepare_fonts(
     )
     if font_data == "":
         api_fontname = None
+    elif label_font_weights and not offline_mode:
+        # Avoid loading a second copy of a face already in the embedded CSS.
+        embedded = {int(w) for w in re.findall(r"font-weight:\s*(\d+)\s*;", font_data)}
+        additional = sorted(set(label_font_weights) - embedded)
+        if additional:
+            api_fontname += ":wght@" + ";".join(map(str, additional))
 
     if tooltip_font_family is not None:
         api_tooltip_fontname = tooltip_font_family.replace(" ", "+")
