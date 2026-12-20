@@ -377,6 +377,28 @@ class TestRenderHtmlBasic:
         html_dir.mkdir(exist_ok=True)
         (html_dir / "label_weights.html").write_text(html, encoding="utf-8")
 
+    @pytest.mark.parametrize(
+        "indices, expected",
+        [
+            (None, [100]),
+            ([3, 0, 1, 1, 3], [100, 366, 633, 900]),
+            ([4, 3, 2, 1, 0], [100, 300, 500, 700, 900]),
+        ],
+    )
+    def test_label_font_weight_range_by_index(
+        self, simple_point_data, simple_label_data, indices, expected, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "datamapplot.interactive_helpers.can_reach_google_fonts", lambda **kw: False
+        )
+        if indices is not None:
+            simple_label_data["layerIdx"] = indices
+        html = render_html(
+            simple_point_data, simple_label_data, label_font_weight_range=(100, 900)
+        )
+        assert f"labelFontWeights: {json.dumps(expected)}" in html
+        assert ("class MultiWeightTextLayer" in html) == (len(expected) > 1)
+
     def test_render_html_scroll_zoom_speed(self, simple_point_data, simple_label_data):
         """scroll_zoom_speed threads into the DataMap controller config."""
         # Default preserves the previous hard-coded behaviour.
@@ -778,6 +800,51 @@ class TestCreateInteractivePlot:
         assert all("collision_priority" not in r for r in records)
         levels = {r["label"]: r["layerIdx"] for r in records}
         assert (levels["fine-0"], levels["mid-A"], levels["root"]) == (0, 1, 2)
+
+    @pytest.mark.parametrize(
+        "weight_range, explicit, expected",
+        [
+            ((100, 900), None, [100, 500, 900]),
+            ((600, 600), None, [600, 600, 600]),
+            ((100, 900), [300, 700, 700], [300, 700, 700]),
+        ],
+    )
+    def test_label_font_weight_range(self, weight_range, explicit, expected, monkeypatch):
+        monkeypatch.setattr(
+            "datamapplot.interactive_helpers.get_google_font_for_embedding",
+            lambda *args, **kwargs: "<style></style>",
+        )
+        plot = datamapplot.create_interactive_plot(
+            *self._three_layer_inputs(),
+            label_font_weight_range=weight_range,
+            label_font_weights=explicit,
+            enable_topic_tree=True,
+        )
+        html = str(plot)
+        assert f"labelFontWeights: {json.dumps(expected)}" in html
+        requested = ";".join(map(str, sorted(set(expected))))
+        assert f"Roboto:wght@{requested}&display=swap" in html
+        assert ("class MultiWeightTextLayer" in html) == (len(set(expected)) > 1)
+
+    @pytest.mark.parametrize(
+        "weight_range",
+        [
+            500,
+            "19",
+            (300,),
+            (100, 500, 900),
+            (900, 100),
+            (0, 900),
+            (1, 1001),
+            (100.5, 900),
+            (True, 900),
+        ],
+    )
+    def test_invalid_label_font_weight_range(self, weight_range):
+        with pytest.raises(ValueError, match="label_font_weight_range"):
+            datamapplot.create_interactive_plot(
+                *self._three_layer_inputs(), label_font_weight_range=weight_range
+            )
 
     @pytest.mark.parametrize("weights", [None, (700, 700, 700)])
     def test_uniform_label_weight_uses_stock_layer(self, weights, monkeypatch):

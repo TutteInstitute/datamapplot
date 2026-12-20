@@ -565,6 +565,7 @@ def render_html(
     density_overview_crossfade_range=None,
     density_overview_n_jobs=None,
     label_font_weights=None,
+    label_font_weight_range=None,
 ):
     """Given data about points, and data about labels, render to an HTML file
     using Deck.GL to provide an interactive plot that can be zoomed, panned
@@ -634,6 +635,13 @@ def render_html(
         ``layerIdx`` the labels form one level. For example, ``[400, 700]``
         renders fine labels in regular and coarse labels in bold. For offline
         plots, include the required weights in the font cache.
+
+    label_font_weight_range: tuple of int or None (optional, default=None)
+        Set ``(min_weight, max_weight)`` to distribute weights evenly by
+        ``layerIdx``, from finest to coarsest. Both endpoints must be integers
+        from 1 to 1000. Fractional weights are rounded down.
+        A single level uses the minimum. Explicit ``label_font_weights``
+        take precedence over this range.
 
     tooltip_font_family: str (optional default="Roboto")
         The font family to use in tooltips/hover text. If the font family is a
@@ -1079,10 +1087,9 @@ def render_html(
         An interactive figure with hover, pan, and zoom. This will display natively
         in a notebook, and can be saved to an HTML file via the `save` method.
     """
-    if label_font_weights is not None:
-        label_font_weights = validate_label_font_weights(
-            label_font_weights, label_layers, label_dataframe
-        )
+    label_font_weights = validate_label_font_weights(
+        label_font_weights, label_layers, label_dataframe, label_font_weight_range
+    )
 
     # Compute bounds for initial view
     bounds = compute_percentile_bounds(

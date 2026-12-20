@@ -21,6 +21,10 @@ async function ink(page: Page) {
 }
 
 test('label weights share collision priorities through search and reset', async ({ page }) => {
+  // Headless Firefox on Windows can expose the WebGL 2 API but fail to create a context.
+  const hasWebGL2 = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
+  test.skip(!hasWebGL2, 'The label rendering test requires a WebGL 2 context');
+
   await page.goto('http://localhost:8000/label_weights.html');
   await page.waitForFunction(() => {
     const map = (window as any).datamap;

@@ -2117,14 +2117,24 @@ def compute_point_scaling(point_dataframe, bounds, point_size_scale=None):
     return magic_number, point_size, point_dataframe
 
 
-def validate_label_font_weights(weights, label_layers, label_dataframe):
-    """Validate against the original layer order, including empty levels."""
+def validate_label_font_weights(
+    weights, label_layers, label_dataframe, weight_range=None
+):
+    """Resolve explicit weights or a range in input order, including empty levels."""
+    if weights is None and weight_range is None:
+        return None
+
+    use_range = weights is None
+    option = "label_font_weight_range" if use_range else "label_font_weights"
+    if use_range:
+        weights = weight_range
+
     if (
         isinstance(weights, (str, bytes))
         or not isinstance(weights, (Sequence, np.ndarray))
         or (isinstance(weights, np.ndarray) and weights.ndim != 1)
     ):
-        raise ValueError("label_font_weights must be a sequence of integer weights")
+        raise ValueError(f"{option} must be a sequence of integer weights")
 
     if label_layers is not None:
         n_layers = len(label_layers)
@@ -2135,14 +2145,14 @@ def validate_label_font_weights(weights, label_layers, label_dataframe):
             or indices.isna().any()
             or indices.min() < 0
         ):
-            raise ValueError(
-                "label_font_weights requires non-negative integer layerIdx values"
-            )
+            raise ValueError(f"{option} requires non-negative integer layerIdx values")
         n_layers = int(indices.max()) + 1
     else:
         n_layers = 1
 
-    if len(weights) != n_layers:
+    if use_range and len(weights) != 2:
+        raise ValueError("label_font_weight_range must be a (min, max) pair")
+    if not use_range and len(weights) != n_layers:
         raise ValueError(
             f"label_font_weights must have one weight per label layer "
             f"(expected {n_layers}, got {len(weights)})"
@@ -2151,7 +2161,12 @@ def validate_label_font_weights(weights, label_layers, label_dataframe):
         isinstance(w, bool) or not isinstance(w, (int, np.integer)) or not 1 <= w <= 1000
         for w in weights
     ):
-        raise ValueError("label_font_weights must contain integers between 1 and 1000")
+        raise ValueError(f"{option} must contain integers between 1 and 1000")
+    if use_range:
+        minimum, maximum = weights
+        if minimum > maximum:
+            raise ValueError("label_font_weight_range minimum must not exceed maximum")
+        return np.linspace(minimum, maximum, n_layers, dtype=int).tolist()
     return [int(w) for w in weights]
 
 

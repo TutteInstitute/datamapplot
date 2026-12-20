@@ -386,6 +386,7 @@ def create_interactive_plot(
     histogram_enable_click_persistence=False,
     hierarchical_collision_priority=True,
     label_font_weights=None,
+    label_font_weight_range=None,
     **render_html_kwds,
 ):
     """
@@ -408,6 +409,14 @@ def create_interactive_plot(
         labels, semibold intermediate labels and heavy coarse labels. Choose
         weights supported by the font family. By default all labels use
         ``font_weight``. This setting is independent of collision priority.
+
+    label_font_weight_range: tuple of int or None (optional, default=None)
+        Evenly distribute CSS font weights from the minimum (finest layer)
+        to the maximum (coarsest layer), inclusive. For example, ``(100, 900)``
+        produces ``[100, 300, 500, 700, 900]`` for five layers. Both endpoints
+        must be integers from 1 to 1000. Fractional weights are rounded down.
+        A single layer uses the minimum. Explicit ``label_font_weights`` take
+        precedence over the range.
 
     hover_text: list or np.ndarray or None (optional, default=None)
         An iterable (usually a list of numpy array) of text strings, one for each
@@ -775,6 +784,7 @@ def create_interactive_plot(
         label_layers=label_layers,
         hierarchical_collision_priority=hierarchical_collision_priority,
         label_font_weights=label_font_weights,
+        label_font_weight_range=label_font_weight_range,
         cluster_colormap=color_map | {noise_label: noise_color},
         enable_topic_tree=enable_topic_tree,
         offline_data_path=offline_data_path,
