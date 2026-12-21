@@ -1178,6 +1178,71 @@ def _render_and_encode_tile(
     }
 
 
+def density_overview_fade_levels(
+    coords, bounds, tile_resolution, start_share=0.9, end_share=0.25, max_levels=10
+):
+    """When the density overview should fade into the points, from how
+    crowded the points are.
+
+    At pyramid level ``L`` a pixel spans ``extent / (tile_resolution * 2**L)``
+    data units.  The share of points that share their pixel with another
+    point falls as ``L`` grows; once most points sit alone in their pixel the
+    overview shows little that the points themselves do not.  The fade starts
+    where that share falls to *start_share* and ends where it falls to
+    *end_share*, interpolating linearly between levels.
+
+    Parameters
+    ----------
+    coords : ndarray of shape (N, 2)
+    bounds : sequence of float
+        ``[xmin, xmax, ymin, ymax]`` of the pyramid.
+    tile_resolution : int
+        Pixels across the longer axis of each tile.
+    start_share, end_share : float
+        Shares of points in crowded pixels at which the fade starts and ends.
+    max_levels : int
+        Finest level examined.
+
+    Returns
+    -------
+    (float, float, list of float)
+        Fade start and end in (fractional) pyramid levels -- level ``L`` is
+        shown at native resolution at ``L`` -- and the share per level
+        examined.
+    """
+    xmin, xmax, ymin, ymax = bounds
+    extent = max(xmax - xmin, ymax - ymin)
+    inside = (
+        (coords[:, 0] >= xmin)
+        & (coords[:, 0] <= xmax)
+        & (coords[:, 1] >= ymin)
+        & (coords[:, 1] <= ymax)
+    )
+    points = coords[inside]
+    if len(points) == 0:
+        return 0.0, 1.0, []
+    shares = []
+    for level in range(max_levels):
+        pixel = extent / (tile_resolution * 2**level)
+        ix = ((points[:, 0] - xmin) / pixel).astype(np.int64)
+        iy = ((points[:, 1] - ymin) / pixel).astype(np.int64)
+        _, counts = np.unique((ix << 32) + iy, return_counts=True)
+        shares.append(1.0 - np.count_nonzero(counts == 1) / len(points))
+        if shares[-1] <= end_share:
+            break
+
+    def crossing(target):
+        for level, share in enumerate(shares):
+            if share <= target:
+                if level == 0:
+                    return 0.0
+                previous = shares[level - 1]
+                return level - 1 + (previous - target) / max(previous - share, 1e-12)
+        return float(len(shares) - 1)
+
+    return crossing(start_share), crossing(end_share), shares
+
+
 def render_and_encode_all_density_tiles(
     point_dataframe,
     color_data,

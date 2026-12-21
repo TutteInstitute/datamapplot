@@ -80,6 +80,7 @@ from datamapplot.interactive_helpers import (
     prepare_logo,
     label_text_and_polygon_dataframes,
     prepare_hex_density_color_range,
+    density_overview_fade_levels,
     render_and_encode_all_density_tiles,
 )
 from datamapplot.widget_helpers import (
@@ -269,10 +270,15 @@ def _get_jinja_env():
 
     This enables using {% include %} directives in templates.
     """
-    return jinja2.Environment(
+    env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(_TEMPLATE_DIRS),
         autoescape=False,
     )
+    # ``tojson`` sorts keys by default; keep insertion order so that, e.g.,
+    # a colormap's ``color_mapping`` is listed in the legend in the order
+    # it was given.
+    env.policies["json.dumps_kwargs"] = {"sort_keys": False}
+    return env
 
 
 def _get_template(use_modular=False):
@@ -560,7 +566,7 @@ def render_html(
     hex_density_coverage=1.0,
     hex_density_zoom_thresholds=None,
     enable_density_overview=False,
-    density_overview_tile_resolution=2048,
+    density_overview_tile_resolution=512,
     density_overview_n_levels=None,
     density_overview_crossfade_range=None,
     density_overview_n_jobs=None,
@@ -1022,22 +1028,27 @@ def render_html(
         shown when zoomed out and crossfades to the scatter points as the
         user zooms in. Requires datashader to be installed.
 
-    density_overview_tile_resolution: int (optional, default=2048)
+    density_overview_tile_resolution: int (optional, default=512)
         Pixel resolution for each individual tile in the density overview
-        tile pyramid.
+        tile pyramid. Tiles are shown at between half and full size, and only
+        the tiles in view are loaded, so small tiles keep memory use and
+        loading per view change low (at the cost of more levels and files).
 
     density_overview_n_levels: int or None (optional, default=None)
         Number of quadtree LOD levels in the tile pyramid. Level 0 is a
         single tile covering the full extent; level 1 is a 2x2 grid; etc.
-        If ``None``, the number of levels is auto-computed from the
-        estimated crossfade range. Inline mode is capped at 2 levels.
+        Each level is shown from the zoom at which the previous one would be
+        magnified, and only the tiles in view are loaded. If ``None``, enough
+        levels are made that no tile is magnified before the overview has
+        faded out. Inline mode is capped at 2 levels.
 
     density_overview_crossfade_range: float or None (optional, default=None)
-        Number of zoom levels over which the crossfade from the density
-        overview to the scatter points occurs. If ``None``, the range is
-        auto-computed in the browser based on point size and viewport
-        dimensions so that the crossfade completes when individual points
-        become visible.
+        The overview fades into the points as the points stop overlapping:
+        the fade starts where 90% of points share their pixel with another
+        point and ends where 25% do (measured at each level's resolution).
+        Points are drawn at least ``max(point_radius_min_pixels, 1)`` pixels
+        in radius once the fade is over. If given, the fade instead starts
+        this many zoom levels before its end.
 
     density_overview_n_jobs: int or None (optional, default=None)
         Number of worker threads for parallel tile rendering. ``None``
@@ -1294,21 +1305,16 @@ def render_html(
 
     # Density overview image generation
     if enable_density_overview:
-        # Auto-compute n_levels from an estimated crossfade range.
-        # Assume viewport ≈ 1500px; each quadtree level adds ~1 zoom level
-        # of detail (tile_resolution / viewport ≈ 1 zoom step per level).
-        # The JS side extends the crossfade to max(3.0, zoomToVisible * 1.5)
-        # so we match that wider range here to generate enough tile levels.
+        # Fade the overview out as the points stop overlapping, and make
+        # enough levels that no tile is shown magnified before then.
+        fade_start, fade_end, _ = density_overview_fade_levels(
+            point_dataframe[["x", "y"]].values,
+            bounds,
+            density_overview_tile_resolution,
+        )
+        density_overview_fade = [fade_start, fade_end]
         if density_overview_n_levels is None:
-            assumed_vw = 1500
-            x_range = bounds[1] - bounds[0]
-            ppu = assumed_vw / x_range
-            px_radius_z0 = (point_size if point_size > 0 else magic_number) * ppu
-            est_crossfade = max(
-                3.0,
-                np.log2(1.0 / max(px_radius_z0, 1e-12)) * 1.5,
-            )
-            density_overview_n_levels = max(2, int(np.ceil(est_crossfade)) + 1)
+            density_overview_n_levels = int(np.clip(np.ceil(fade_end) + 1, 2, 10))
             if inline_data:
                 density_overview_n_levels = min(density_overview_n_levels, 2)
 
@@ -1327,12 +1333,15 @@ def render_html(
             noise_color=noise_color,
         )
         density_overview_images = density_overview_images_pil
-        density_overview_target_radius_min = point_radius_min_pixels
+        # Once the overview has faded the points are mostly one per pixel:
+        # draw them at least a pixel in radius so they remain visible.
+        density_overview_target_radius_min = max(point_radius_min_pixels, 1.0)
         density_overview_target_line_width_min = point_line_width_min_pixels
         point_radius_min_pixels = 0
         point_line_width_min_pixels = 0
     else:
         density_overview_images = None
+        density_overview_fade = None
         density_overview_target_radius_min = 0
         density_overview_target_line_width_min = 0
 
@@ -1701,6 +1710,7 @@ def render_html(
         density_overview_data_y_range=bounds[3] - bounds[2],
         density_overview_tile_resolution=density_overview_tile_resolution,
         density_overview_target_radius_min=density_overview_target_radius_min,
+        density_overview_fade=json.dumps(density_overview_fade),
         density_overview_target_line_width_min=density_overview_target_line_width_min,
         get_tooltip=get_tooltip,
         search_field=search_field,

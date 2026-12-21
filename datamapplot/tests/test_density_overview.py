@@ -325,3 +325,29 @@ def test_tile_edges_survive_texture_minification():
     step = np.abs(tiles[0][:, -1].mean(0) - tiles[1][:, 0].mean(0)).sum()
     inside = np.abs(tiles[0][:, -1].mean(0) - tiles[0][:, -2].mean(0)).sum()
     assert step <= inside + 3
+
+
+def test_fade_levels_follow_crowding():
+    from datamapplot.interactive_helpers import density_overview_fade_levels
+
+    rng = np.random.default_rng(3)
+    bounds = [0.0, 1.0, 0.0, 1.0]
+    dense = rng.uniform(0, 1, size=(200_000, 2))
+    sparse = rng.uniform(0, 1, size=(2_000, 2))
+    d_start, d_end, d_shares = density_overview_fade_levels(dense, bounds, 64)
+    s_start, s_end, _ = density_overview_fade_levels(sparse, bounds, 64)
+    # Shares fall level by level, and the fade spans the 90% -> 25% crossing.
+    assert all(a >= b for a, b in zip(d_shares, d_shares[1:]))
+    assert 0 <= d_start < d_end
+    # More points stay crowded to finer levels, so they fade later.
+    assert d_end > s_end and d_start > s_start
+    # At the end level about a quarter of points share their pixel.
+    level = int(np.ceil(d_end))
+    pixel = 1.0 / (64 * 2**level)
+    _, counts = np.unique(
+        (dense // pixel).astype(np.int64) @ np.array([1 << 32, 1]),
+        return_counts=True,
+    )
+    assert 1 - np.count_nonzero(counts == 1) / len(dense) <= 0.25
+    # Points outside the bounds are ignored; no points at all is harmless.
+    assert density_overview_fade_levels(dense + 5, bounds, 64)[:2] == (0.0, 1.0)
