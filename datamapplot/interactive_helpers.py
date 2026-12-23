@@ -273,7 +273,7 @@ def get_js_dependency_sources(
         source content.
     """
     static_dir = Path(__file__).resolve().parent / "static" / "js"
-    js_dependencies = ["datamap.js", "data_selection_manager.js", "handler_tools.js"]
+    js_dependencies = ["datamap.js", "data_selection_manager.js", "handler_tools.js", "widget_icons.js"]
     js_dependencies_src = {}
 
     if multi_weight_labels:
@@ -370,7 +370,7 @@ def get_css_dependency_sources(
         source content.
     """
     static_dir = Path(__file__).resolve().parent / "static" / "css"
-    css_dependencies = ["containers_and_stacks.css"]
+    css_dependencies = ["containers_and_stacks.css", "widget_parts.css"]
     css_dependencies_src = {}
 
     if enable_histogram:
@@ -2385,7 +2385,9 @@ def get_widget_theme(style_config, font_family, widget_theme=None):
         "accent_text_color": "#ffffff",
         "danger_color": "#e15759",
         "heading_weight": "600",
+        "heading_font_size": "1.1em",
         "small_font_size": "0.8em",
+        "space": "8px",
     }
     if widget_theme:
         unknown = sorted(set(widget_theme) - set(theme))

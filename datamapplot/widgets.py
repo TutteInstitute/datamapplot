@@ -421,7 +421,8 @@ class SelectionWidget(WidgetBase):
     def html(self):
         container_id = self.get_container_id()
         width_style = ""
-        if self.width is not None:
+        # In a drawer, panels are as wide as the drawer
+        if self.width is not None and not str(self.location).startswith("drawer-"):
             w = (
                 f"{self.width}px"
                 if isinstance(self.width, (int, float))
@@ -431,7 +432,9 @@ class SelectionWidget(WidgetBase):
 
         title_html = ""
         if self.title:
-            title_html = f'<div class="selection-widget-title">' f"{self.title}</div>"
+            title_html = (
+                f'<div class="dmp-heading selection-widget-title">{self.title}</div>'
+            )
 
         return (
             f'<div id="{container_id}" '
@@ -440,7 +443,7 @@ class SelectionWidget(WidgetBase):
             f'style="display:none;{width_style}">'
             f"{title_html}"
             f'<div id="{container_id}-content" '
-            f'class="selection-widget-content">'
+            f'class="dmp-scroll selection-widget-content">'
             f"{self.scope_ids(self.inner_html)}"
             f"</div></div>"
         )
@@ -459,15 +462,7 @@ class SelectionWidget(WidgetBase):
     def css(self):
         container_id = self.get_container_id()
         return f"""
-#{container_id} .selection-widget-title {{
-    font-weight: var(--dmp-heading-weight);
-    font-size: 1.1em;
-    margin-bottom: 8px;
-    padding-bottom: 8px;
-    border-bottom: var(--dmp-divider);
-}}
 #{container_id} .selection-widget-content {{
-    overflow-y: auto;
     max-height: {self.max_height};
 }}
 """

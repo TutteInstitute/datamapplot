@@ -298,9 +298,9 @@ window.widgetChecks = (() => {
     'statistics leave out missing values': async () => {
       select([0, 1, 7, 13]);
       const text = $('#stats-content').textContent.replace(/\s+/g, ' ');
-      ok(text.includes('4 of 600 points (0.7%)'), 'size');
-      ok(/score Mean: 10\.00/.test(text), `mean: ${text.slice(0, 600)}`);
-      ok(text.includes('kind-1: 3 (75.0%)'), 'categories');
+      ok(/Number ?4 ?600/.test(text), `size: ${text.slice(0, 200)}`);
+      ok(/score ?Selection ?All ?Mean ?10\.00/.test(text), `mean: ${text.slice(0, 600)}`);
+      ok(/kind-1 ?3 ?75\.0%/.test(text), 'categories');
       datamap.clearSelections();
     },
 

@@ -976,18 +976,14 @@ class LLMSummary(SelectionHandlerBase):
         api_key_attr = f' value="{html.escape(self.api_key)}"' if self.api_key else ""
 
         inner_html = (
-            '<div id="llm-controls-row">'
-            '<div id="llm-provider-container">'
-            '<label for="llm-provider">Provider: </label>'
-            f'<select id="llm-provider">{options_html}</select>'
+            '<div class="dmp-section">'
+            '<div class="dmp-field"><label for="llm-provider">Provider</label>'
+            f'<select id="llm-provider">{options_html}</select></div>'
+            '<div class="dmp-field"><label for="llm-api-key">API key</label>'
+            '<input autocomplete="off" type="password" id="llm-api-key"'
+            f' placeholder="Enter your API key"{api_key_attr}></div>'
             "</div>"
-            '<div id="llm-api-key-container">'
-            '<label for="llm-api-key">API Key: </label>'
-            f'<input autocomplete="off" type="password" id="llm-api-key"'
-            f' placeholder="Enter your API key here"{api_key_attr}>'
-            "</div>"
-            "</div>"
-            '<div id="llm-summary-output"></div>'
+            '<div id="llm-summary-output" class="dmp-section dmp-text"></div>'
         )
         self._widgets = [
             SelectionWidget(
@@ -1239,44 +1235,11 @@ _llmProviderSelect.addEventListener("change", _llmCancel);
 
     @property
     def css(self):
-        container_id = self._widgets[0].get_container_id()
-        return f"""
-#{container_id} {{
-    position: relative;
-    display: flex;
-    flex-direction: column;
-}}
-#llm-controls-row {{
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 12px;
-    margin: 8px 16px;
-    flex-wrap: wrap;
-}}
-#llm-provider-container,
-#llm-api-key-container {{
-    display: flex;
-    align-items: center;
-    gap: 4px;
-}}
-#llm-provider,
-#llm-api-key {{
-    padding: 2px 4px;
-    font-size: var(--dmp-small-font-size);
-}}
-#llm-api-key {{
-    width: 180px;
-}}
-#llm-summary-output {{
+        return """
+#llm-summary-output {
     display: none;
-    width: {self.width - 24}px;
-    height: fit-content;
-    font-size: 16px;
-    font-weight: 400;
-    margin: 0px 16px 8px 16px;
-    z-index: 10;
-}}
+    white-space: pre-line;
+}
 """
 
 
@@ -2069,7 +2032,9 @@ class Statistics(SelectionHandlerBase):
         self.width = width
         self.other_triggers = other_triggers
 
-        inner_html = '<div id="stats-content" class="stats-content"></div>'
+        inner_html = (
+            '<div id="stats-content"><div class="dmp-empty">No selection</div></div>'
+        )
         self._widgets = [
             SelectionWidget(
                 resizable=self.resizable,
@@ -2078,6 +2043,7 @@ class Statistics(SelectionHandlerBase):
                 location=self.location,
                 order=self.order,
                 width=self.width,
+                max_height="50vh",
                 inner_html=inner_html,
             )
         ]
@@ -2133,40 +2099,43 @@ function computeGlobalStats() {{
     }};
 }}
 
-const section = (title, items) => `
-    <div class="stats-section">
-        <div class="stats-section-title">${{escapeHtml(title)}}</div>
-        ${{items.map(item => `<div class="stats-item">${{item}}</div>`).join('')}}
+// A section of rows: a name, and two columns of numbers
+const section = (title, columns, rows) => `
+    <div class="dmp-section stats-section">
+        <table class="dmp-table">
+            <thead><tr>${{[title, ...columns].map(name => `<th>${{escapeHtml(name)}}</th>`).join('')}}</tr></thead>
+            <tbody>${{rows.map(([name, ...values]) => `
+                <tr><th title="${{escapeHtml(name)}}">${{escapeHtml(name)}}</th>${{values.map(value => `<td>${{value}}</td>`).join('')}}</tr>`).join('')}}
+            </tbody>
+        </table>
     </div>`;
-const compared = (label, value, global) => `${{label}}: <strong>${{value}}</strong> (global: ${{global}})`;
 
 function renderStats(selectedPoints) {{
     const {{ metaData }} = datamap;
     const totalPoints = datamap.selected.length;
-    const percentage = count => ((count / selectedPoints.length) * 100).toFixed(1);
-    let html = section('Selection Size', [
-        `<strong>${{selectedPoints.length}}</strong> of ${{totalPoints}} points `
-        + `(${{((selectedPoints.length / totalPoints) * 100).toFixed(1)}}%)`
+    const percentage = (count, total) => ((count / total) * 100).toFixed(1) + '%';
+    const compared = ['Selection', 'All'];
+    let html = section('Points', compared, [
+        ['Number', selectedPoints.length, totalPoints],
+        ['Share', percentage(selectedPoints.length, totalPoints), '100%'],
     ]);
 
     if (globalStats.text) {{
         const stats = computeTextStats(handlerTools.texts(selectedPoints));
         const all = globalStats.text;
-        html += section('Text Statistics', [
-            compared('Avg words per item', stats.avgWords.toFixed(1), all.avgWords.toFixed(1)),
-            compared('Total words', stats.totalWords, all.totalWords),
-            compared('Unique words', stats.uniqueWords, all.uniqueWords),
+        html += section('Text', compared, [
+            ['Words per item', stats.avgWords.toFixed(1), all.avgWords.toFixed(1)],
+            ['Total words', stats.totalWords, all.totalWords],
+            ['Unique words', stats.uniqueWords, all.uniqueWords],
         ]);
     }}
 
     globalStats.columns.forEach((all, col) => {{
         const stats = computeStats(selectedPoints.map(i => metaData[col][i]));
-        html += section(col, stats === null ? ['No values'] : [
-            ...[['Mean', 'mean'], ['Median', 'median'], ['Std', 'std']].map(
-                ([label, key]) => compared(label, stats[key].toFixed(2), all[key].toFixed(2))
-            ),
-            `Range: <strong>${{stats.min.toFixed(2)}}</strong> to <strong>${{stats.max.toFixed(2)}}</strong>`,
-        ]);
+        const show = (values, key) => values === null ? '–' : values[key].toFixed(2);
+        html += section(col, compared, [
+            ['Mean', 'mean'], ['Median', 'median'], ['Std', 'std'], ['Min', 'min'], ['Max', 'max'],
+        ].map(([label, key]) => [label, show(stats, key), show(all, key)]));
     }});
 
     categoricalColumns.forEach(col => {{
@@ -2176,8 +2145,8 @@ function renderStats(selectedPoints) {{
             counts.set(value, (counts.get(value) || 0) + 1);
         }});
         const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5);
-        html += section(`${{col}} (top 5)`, top.map(
-            ([value, count]) => `${{escapeHtml(value)}}: <strong>${{count}}</strong> (${{percentage(count)}}%)`
+        html += section(`${{col}} (top 5)`, ['Points', 'Share'], top.map(
+            ([value, count]) => [value, count, percentage(count, selectedPoints.length)]
         ));
     }});
 
@@ -2186,7 +2155,7 @@ function renderStats(selectedPoints) {{
 
 const statsCallback = handlerTools.withMetaData(selectedPoints => {{
     if (selectedPoints.length === 0) {{
-        statsContent.innerHTML = '<div class="stats-item">No selection</div>';
+        statsContent.innerHTML = '<div class="dmp-empty">No selection</div>';
         return;
     }}
     globalStats ??= computeGlobalStats();
@@ -2194,37 +2163,6 @@ const statsCallback = handlerTools.withMetaData(selectedPoints => {{
 }});
 
 {_add_handler("statsCallback", self.other_triggers)}"""
-
-    @property
-    def css(self):
-        container_id = self._widgets[0].get_container_id()
-        return f"""
-.stats-content {{
-    max-height: 50vh;
-    overflow-y: auto;
-}}
-
-.stats-section {{
-    margin-bottom: 16px;
-}}
-
-.stats-section-title {{
-    font-weight: var(--dmp-heading-weight);
-    margin-bottom: 6px;
-    padding-bottom: 4px;
-    border-bottom: var(--dmp-divider);
-}}
-
-.stats-item {{
-    font-size: var(--dmp-small-font-size);
-    padding: 3px 0;
-    color: var(--dmp-text-muted-color);
-}}
-
-.stats-item strong {{
-    color: var(--dmp-text-color);
-}}
-"""
 
     @property
     def html(self):
