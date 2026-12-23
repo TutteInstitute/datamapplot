@@ -20,7 +20,13 @@ class MiniMap {
             pointSize: options.pointSize || 2,
             mirrorY: options.mirrorY || false,
             resizable: options.resizable || false,
+            mapColors: options.mapColors || false,
+            highlightSelection: options.highlightSelection || false,
+            maxPoints: options.maxPoints || Infinity,
         };
+        this.selectionColor = token('--dmp-accent-color', '#3ba5e7');
+        // The canvas has a pixel for each one of the screen
+        this.pixelRatio = window.devicePixelRatio || 1;
 
         this.canvas = null;
         this.ctx = null;
@@ -57,8 +63,7 @@ class MiniMap {
 
         // Create canvas for rendering points
         this.canvas = document.createElement('canvas');
-        this.canvas.width = this.options.width;
-        this.canvas.height = this.options.height;
+        this.setCanvasSize();
         this.canvas.style.position = 'absolute';
         this.canvas.style.top = '0';
         this.canvas.style.left = '0';
@@ -66,6 +71,7 @@ class MiniMap {
         this.container.appendChild(this.canvas);
 
         this.ctx = this.canvas.getContext('2d');
+        this.ctx.scale(this.pixelRatio, this.pixelRatio);
 
         // Create viewport indicator overlay
         this.viewportOverlay = document.createElement('div');
@@ -78,21 +84,25 @@ class MiniMap {
         this.container.appendChild(this.viewportOverlay);
     }
 
-    async initialize() {
-        // Wait for datamap to be ready
-        if (!this.datamap.pointData) {
-            await new Promise(resolve => {
-                const checkInterval = setInterval(() => {
-                    if (this.datamap.pointData) {
-                        clearInterval(checkInterval);
-                        resolve();
-                    }
-                }, 100);
-            });
-        }
+    setCanvasSize() {
+        const { width, height } = this.options;
+        this.canvas.width = Math.round(width * this.pixelRatio);
+        this.canvas.height = Math.round(height * this.pixelRatio);
+        this.canvas.style.width = `${width}px`;
+        this.canvas.style.height = `${height}px`;
+        // Setting the size resets the context
+        if (this.ctx) this.ctx.scale(this.pixelRatio, this.pixelRatio);
+    }
 
+    async initialize() {
+        const waitFor = async isReady => {
+            while (!isReady()) await new Promise(resolve => setTimeout(resolve, 100));
+        };
+        await waitFor(() => this.datamap.pointData);
         this.calculateBounds();
         this.renderPoints();
+        // deck.gl has no viewports until it has loaded
+        await waitFor(() => this.datamap.deckgl?.viewManager);
         this.updateViewport();
         this.currentViewState = this.datamap.deckgl ? (this.datamap.deckgl.viewState || this.datamap.deckgl.props.initialViewState) : null;
     }
@@ -137,20 +147,32 @@ class MiniMap {
         // Clear canvas
         this.ctx.clearRect(0, 0, this.options.width, this.options.height);
 
-        // Draw points
-        this.ctx.fillStyle = this.options.pointColor;
+        const { pointSize, pointColor, mapColors, highlightSelection, maxPoints } = this.options;
+        const colors = mapColors ? this.datamap.pointLayer?.props.data.attributes.getFillColor.value : null;
+        const { dataSelectionManager } = this.datamap;
+        const selected = highlightSelection && dataSelectionManager.hasSelection()
+            ? dataSelectionManager.getSelectedIndices() : null;
 
-        for (let i = 0; i < data.x.length; i++) {
-            const x = this.projectX(data.x[i]);
-            const y = this.projectY(data.y[i]);
-
+        const draw = i => {
+            if (colors) this.ctx.fillStyle = `rgb(${colors[4 * i]}, ${colors[4 * i + 1]}, ${colors[4 * i + 2]})`;
             this.ctx.fillRect(
-                x - this.options.pointSize / 2,
-                y - this.options.pointSize / 2,
-                this.options.pointSize,
-                this.options.pointSize
+                this.projectX(data.x[i]) - pointSize / 2,
+                this.projectY(data.y[i]) - pointSize / 2,
+                pointSize,
+                pointSize
             );
-        }
+        };
+        // Every so many points, spread evenly over the data
+        const step = Math.max(1, data.x.length / maxPoints);
+        this.ctx.fillStyle = pointColor;
+        this.ctx.globalAlpha = selected ? 0.2 : 1;
+        for (let k = 0; k < data.x.length; k += step) draw(Math.floor(k));
+        this.ctx.globalAlpha = 1;
+        if (!selected) return;
+        this.ctx.fillStyle = this.selectionColor;
+        const points = [...selected];
+        const selectedStep = Math.max(1, points.length / maxPoints);
+        for (let k = 0; k < points.length; k += selectedStep) draw(points[Math.floor(k)]);
     }
 
     projectX(x) {
@@ -166,7 +188,7 @@ class MiniMap {
     }
 
     updateViewport() {
-        if (!this.datamap.deckgl || !this.bounds) return;
+        if (!this.datamap.deckgl?.viewManager || !this.bounds) return;
 
         const viewState = this.datamap.deckgl.viewState || this.datamap.deckgl.props.initialViewState;
         if (!viewState) return;
@@ -204,7 +226,7 @@ class MiniMap {
             // before the notification).
             this._isNotifying = false;
 
-            this.datamap.onViewStateChange('minimap', (params) => {
+            this.datamap.onViewStateChange(this.container.id, (params) => {
                 if (!this._isNotifying) {
                     this.throttledUpdate();
                     this.currentViewState = params.viewState;
@@ -214,6 +236,16 @@ class MiniMap {
                 }
             });
         }
+
+        // Many changes in a row, e.g. on hovering over a histogram, are drawn once
+        const redraw = () => {
+            this.redrawRequest ??= requestAnimationFrame(() => {
+                this.redrawRequest = null;
+                this.renderPoints();
+            });
+        };
+        if (this.options.highlightSelection) this.datamap.onSelectionChange(this.container.id, redraw);
+        if (this.options.mapColors) this.datamap.onPointColorsChange(this.container.id, redraw);
 
         // Click to navigate
         this.canvas.addEventListener('click', (e) => {
@@ -375,8 +407,7 @@ class MiniMap {
 
         this.options.width = width;
         this.options.height = height;
-        this.canvas.width = width;
-        this.canvas.height = height;
+        this.setCanvasSize();
         this.refresh();
     }
 

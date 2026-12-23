@@ -41,6 +41,15 @@ class TopicTree {
         this.title = options.title;
         this.fontSize = options.fontSize;
         this.resizable = options.resizable !== false;
+        this.initialDepth = options.initialDepth ?? 1;
+        this.maxDepth = options.maxDepth ?? Infinity;
+        this.sortBy = options.sortBy ?? null;
+        this.showCounts = options.showCounts ?? false;
+        this.hideUnlabelled = options.hideUnlabelled ?? false;
+        this.onLabelClick = options.onLabelClick ?? 'zoom';
+        // The key of the selection made by clicking on labels
+        this.selectionKind = `topic-tree${options.idSuffix || ''}`;
+        this.selectedLabelId = null;
         this.elements = datamap.labelData;
         this.rootLayerNo = Math.max(...datamap.labelData.map(e => e.layer_no));
         this.parentChildMap = this.buildParentChildMap();
@@ -81,7 +90,7 @@ class TopicTree {
         this.spanCache = new Map();
         this.parentChainCache = new Map();
         this.setupCaretHandlers();
-        this.setupLabelHandlers(datamap);
+        this.setupLabelHandlers();
         this.setupExpandAllHandler();
         if (this.resizable) {
             this.setupResizeHandle();
@@ -90,8 +99,12 @@ class TopicTree {
         this.initializeSpanCache();
         this.initializeParentChainCache();
         this.highlightElements(this.elements);
+        datamap.onSelectionChange(this.selectionKind, () => {
+            if (this.selectedLabelId && !datamap.dataSelectionManager.hasItem(this.selectionKind)) {
+                this.markSelectedLabel(null);
+            }
+        });
     }
-
 
     buildParentChildMap() {
         const parentChildMap = new Map();
@@ -105,67 +118,125 @@ class TopicTree {
             parentChildMap.get(parentId).push(element);
         });
 
+        const isUnlabelled = label => label.id.endsWith('-1');
+        if (this.hideUnlabelled) {
+            // One with labelled topics below it has to stay
+            const hasLabel = label => !isUnlabelled(label) || (parentChildMap.get(label.id) || []).some(hasLabel);
+            parentChildMap.forEach((children, id) => parentChildMap.set(id, children.filter(hasLabel)));
+        }
+        if (this.sortBy) {
+            const compare = this.sortBy === 'size'
+                ? (a, b) => this.getSize(b) - this.getSize(a)
+                : (a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true });
+            parentChildMap.forEach(children => children.sort(
+                (a, b) => isUnlabelled(a) - isUnlabelled(b) || compare(a, b)
+            ));
+        }
         return parentChildMap;
     }
 
-    buildTreeHtml(buttons, icon, parentId = 'base') {
-        const children = this.parentChildMap.get(parentId) || [];
-
-        if (children.length === 0) return '';
-        if (this.colorBullets) {
-            return `
-                <ul class="nested">
-                    ${children.map(label => `
-                        <li>
-                            <span class="${label.lowest_layer ? 'bullet' : 'caret'} ${label.id.endsWith('-1') ? 'unlabeled' : ''}" data-element-id="${label.id}" style="color: rgb(${label.r}, ${label.g}, ${label.b});">
-                            </span>${buttons ? formatTopicTreeButtonHtml(icon, label.id) : ''}
-                            <span class="topic-tree-label" data-bounds="${JSON.stringify(label.bounds)}" data-label-id="${label.id}">
-                                ${escapeHtml(label.label || label.id)}
-                            </span>
-                            ${this.buildTreeHtml(buttons, icon, label.id)}
-                        </li>
-                    `).join('')}
-                </ul>
-            `;
-        } else {
-            return `
-            <ul class="nested">
-                ${children.map(label => `
-                    <li>
-                        <span class="${label.lowest_layer ? 'bullet' : 'caret'} ${label.id.endsWith('-1') ? 'unlabeled' : ''}" data-element-id="${label.id}">
-                        </span>${buttons ? formatTopicTreeButtonHtml(icon, label.id) : ''}
-                        <span class="topic-tree-label" data-bounds="${JSON.stringify(label.bounds)}" data-label-id="${label.id}">
-                            ${escapeHtml(label.label || label.id)}
-                        </span>
-                        ${this.buildTreeHtml(buttons, icon, label.id)}
-                    </li>
-                `).join('')}
-            </ul>
-        `;
-        }
+    /** The number of points of a topic. */
+    getSize(label) {
+        return (label.relatedPoints || []).length;
     }
 
-    setupLabelHandlers(datamap) {
-        var topicTree = this
-        this.container.querySelectorAll('.topic-tree-label').forEach(button => {
-            button.addEventListener('click', function () {
-                const bounds = JSON.parse(this.dataset.bounds);
-                const labelId = this.dataset.labelId;
-                topicTree.zoomToLabelBounds(bounds, labelId);
+    buildTreeHtml(buttons, icon, parentId = 'base', depth = 1) {
+        const children = this.parentChildMap.get(parentId) || [];
+        if (children.length === 0 || depth > this.maxDepth) return '';
+
+        // The first level is always shown
+        const isOpen = level => level > 1 && level <= this.initialDepth;
+        const items = children.map(label => {
+            const below = this.buildTreeHtml(buttons, icon, label.id, depth + 1);
+            const marker = [
+                label.lowest_layer || !below ? 'bullet' : 'caret',
+                below && isOpen(depth + 1) ? 'caret-down' : '',
+                label.id.endsWith('-1') ? 'unlabeled' : '',
+            ].join(' ');
+            const color = this.colorBullets ? ` style="color: rgb(${label.r}, ${label.g}, ${label.b});"` : '';
+            const count = this.showCounts
+                ? ` <span class="dmp-muted topic-tree-count">${this.getSize(label).toLocaleString()}</span>` : '';
+            return `
+                <li>
+                    <span class="${marker}" data-element-id="${label.id}"${color}>
+                    </span>${buttons ? formatTopicTreeButtonHtml(icon, label.id) : ''}
+                    <span class="topic-tree-label" data-bounds="${JSON.stringify(label.bounds)}" data-label-id="${label.id}">
+                        ${escapeHtml(label.label || label.id)}
+                    </span>${count}
+                    ${below}
+                </li>`;
+        });
+        return `<ul class="nested${isOpen(depth) ? ' active' : ''}">${items.join('')}</ul>`;
+    }
+
+    setupLabelHandlers() {
+        this.container.querySelectorAll('.topic-tree-label').forEach(label => {
+            label.addEventListener('click', () => {
+                const { bounds, labelId } = label.dataset;
+                if (this.onLabelClick !== 'zoom') {
+                    // Clicking on the selected topic again deselects it
+                    const deselect = this.selectedLabelId === labelId;
+                    this.selectLabel(deselect ? null : labelId);
+                    if (deselect) return;
+                }
+                if (this.onLabelClick !== 'select') this.zoomToLabelBounds(JSON.parse(bounds), labelId);
             });
         });
     }
 
     zoomToLabelBounds(bounds, labelId) {
-        const { viewportWidth, viewportHeight } = getInitialViewportSize();
-        const { zoomLevel, dataCenter } = calculateZoomLevel(bounds, viewportWidth, viewportHeight);
-        const viewState = {
-            latitude: dataCenter[1],
-            longitude: dataCenter[0],
-            zoom: zoomLevel,
-            transitionDuration: 1000,
+        this.datamap.zoomToBounds(bounds);
+    }
+
+    /** Select the points of a topic; null for none. */
+    selectLabel(labelId) {
+        const label = labelId && this.elements.find(element => element.id === labelId);
+        this.markSelectedLabel(label ? labelId : null);
+        if (label) {
+            this.datamap.addSelection(label.relatedPoints || [], this.selectionKind, { mode: 'replace' });
+        } else {
+            this.datamap.removeSelection(this.selectionKind);
+        }
+    }
+
+    markSelectedLabel(labelId) {
+        this.selectedLabelId = labelId;
+        this.container.querySelectorAll('.topic-tree-label').forEach(label => {
+            label.classList.toggle('selected', label.dataset.labelId === labelId);
+        });
+    }
+
+    /** The topics that are open, the selected one, and whether the tree is hidden. */
+    getState() {
+        return {
+            expanded: [...this.container.querySelectorAll('.caret.caret-down')].map(caret => caret.dataset.elementId),
+            selected: this.selectedLabelId,
+            hidden: this.topicTreeContainer.hidden,
         };
-        this.datamap.setViewState(viewState);
+    }
+
+    setState({ expanded = [], selected = null, hidden = false } = {}) {
+        // Hiding the tree also closes its topics
+        if (hidden !== this.topicTreeContainer.hidden) this.showHideButton.click();
+        this.container.querySelectorAll('.caret').forEach(caret => {
+            this.setExpanded(caret, expanded.includes(caret.dataset.elementId));
+        });
+        this.updateExpandAllButton();
+        if (selected !== this.selectedLabelId) this.selectLabel(selected);
+    }
+
+    setExpanded(caret, isExpanded) {
+        caret.classList.toggle('caret-down', isExpanded);
+        const nestedList = getNextSibling(caret, '.nested');
+        if (nestedList) nestedList.classList.toggle('active', isExpanded);
+    }
+
+    /** The button expands the tree unless it is fully open. */
+    updateExpandAllButton() {
+        const isExpanded = this.container.querySelector('.caret') !== null
+            && this.container.querySelector('.caret:not(.caret-down)') === null;
+        this.expandAllBtn.dataset.expanded = String(isExpanded);
+        this.expandAllBtn.textContent = isExpanded ? 'Collapse All' : 'Expand All';
     }
 
     initializeSpanCache() {
@@ -236,31 +307,11 @@ class TopicTree {
     }
 
     setupExpandAllHandler() {
-        const container = this.container;
-        this.expandAllBtn.addEventListener('click', function () {
-            const isExpanded = this.dataset.expanded === 'true';
-            const carets = container.querySelectorAll('.caret');
-
-            carets.forEach(caret => {
-                const nestedList = getNextSibling(caret, '.nested');
-                if (isExpanded) {
-                    // Collapse all
-                    caret.classList.remove('caret-down');
-                    if (nestedList) {
-                        nestedList.classList.remove('active');
-                    }
-                } else {
-                    // Expand all
-                    caret.classList.add('caret-down');
-                    if (nestedList) {
-                        nestedList.classList.add('active');
-                    }
-                }
-            });
-
-            // Toggle button state
-            this.dataset.expanded = (!isExpanded).toString();
-            this.textContent = isExpanded ? 'Expand All' : 'Collapse All';
+        this.updateExpandAllButton();
+        this.expandAllBtn.addEventListener('click', () => {
+            const expand = this.expandAllBtn.dataset.expanded !== 'true';
+            this.container.querySelectorAll('.caret').forEach(caret => this.setExpanded(caret, expand));
+            this.updateExpandAllButton();
         });
     }
 

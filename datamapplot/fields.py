@@ -123,6 +123,120 @@ def infer_kind(column):
     return "text"
 
 
+# Enough colours to tell apart; the same as the first default colormap
+_CATEGORY_COLORS = [
+    "#1f77b4",
+    "#ff7f0e",
+    "#2ca02c",
+    "#d62728",
+    "#9467bd",
+    "#8c564b",
+    "#e377c2",
+    "#bcbd22",
+    "#17becf",
+]
+_OTHER_COLOR = "#999999"
+
+
+def column_as(column, kind):
+    """Convert a metadata column to a kind, if it is not of that kind already."""
+    if kind == infer_kind(column):
+        return column
+    if kind == "number":
+        return pd.to_numeric(column)
+    if kind == "date":
+        return pd.to_datetime(column)
+    if kind == "category" and not isinstance(column.dtype, pd.CategoricalDtype):
+        return column.astype("category")
+    return column
+
+
+def read_values(values, metadata, name):
+    """Get the values of an option that takes a column or an array.
+
+    Parameters
+    ----------
+    values : str, Field or array-like
+        A metadata column, or a value for each point.
+    metadata : pd.DataFrame
+        The point metadata.
+    name : str
+        The name of the option, for error messages.
+
+    Returns
+    -------
+    pd.Series, Field or None
+        The values, and the field they are from.
+    """
+    if isinstance(values, (str, Field)):
+        field = Field.of(values).resolve(metadata)
+        return column_as(metadata[field.name], field.kind), field
+    values = pd.Series(values).reset_index(drop=True)
+    if len(values) != len(metadata):
+        raise ValueError(
+            f"{name} has {len(values)} values, but there are {len(metadata)} points"
+        )
+    return values, None
+
+
+def split_by_category(values, colors=None, max_categories=9):
+    """Split points into categories with a colour each.
+
+    Parameters
+    ----------
+    values : pd.Series
+        The category of each point.
+    colors : dict or None, optional
+        The colour of each category. By default, colours are chosen.
+    max_categories : int, optional
+        The rest of the categories are combined into "Other". Default is 9.
+
+    Returns
+    -------
+    dict
+        ``names`` and ``colors`` of the categories, and the ``codes`` of the points.
+    """
+    values = values.reset_index(drop=True)
+    if isinstance(values.dtype, pd.CategoricalDtype):
+        present = values.cat.remove_unused_categories().cat.categories
+    else:
+        present = pd.Index(values.dropna().unique())
+        try:
+            present = present.sort_values()
+        except TypeError:  # values of several types
+            pass
+    if is_numeric_dtype(values.dtype) and len(present) > _MAX_CATEGORIES:
+        raise ValueError(
+            f"Cannot tell apart {len(present)} different numbers by colour. "
+            "Use a column of categories, or bin the values first."
+        )
+    names = list(present)
+    if len(names) > max_categories:
+        largest = set(values.value_counts().index[: max_categories - 1])
+        names = [name for name in names if name in largest]
+    positions = {name: i for i, name in enumerate(names)}
+    colors = {str(key): value for key, value in (colors or {}).items()}
+    page_names = [str(name) for name in names]
+    page_colors = [
+        colors.get(name, _CATEGORY_COLORS[i % len(_CATEGORY_COLORS)])
+        for i, name in enumerate(page_names)
+    ]
+    codes = values.astype(object).map(positions).to_numpy(dtype=float, na_value=np.nan)
+    for name, mask in [
+        ("Other", np.isnan(codes) & values.notna().to_numpy()),
+        ("Missing", values.isna().to_numpy()),
+    ]:
+        if mask.any():
+            codes[mask] = len(page_names)
+            page_names.append(name)
+            page_colors.append(colors.get(name, _OTHER_COLOR))
+    return {
+        "names": page_names,
+        "colors": page_colors,
+        "codes": codes.astype(int).tolist(),
+    }
+
+
 def _json_default(value):
     if isinstance(value, np.generic):
         return value.item()

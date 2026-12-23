@@ -1,13 +1,18 @@
 import path from 'path';
 import { test, expect } from '../utils/fixtures';
 
-// How the widgets and selection handlers behave, on the page built by
-// widget_behaviour.py (via the Python test suite). The checks themselves are in
-// widget_checks.js and run inside the page. Desktop layouts only.
+// How the widgets and selection handlers behave, on the pages built by
+// widget_behaviour.py and, for options other than the defaults,
+// widget_options.py (via the Python test suite). The checks themselves are in
+// widget_checks.js and option_checks.js and run inside the page. Desktop
+// layouts only.
 
-const CHECKS = path.resolve(__dirname, '../widget_checks.js');
+const PAGES = [
+  { name: 'widget_behaviour', title: 'widgets behave as documented', scripts: ['widget_checks.js'] },
+  { name: 'widget_options', title: 'widget options work', scripts: ['widget_checks.js', 'option_checks.js'] },
+];
 
-test('widgets behave as documented', async ({ page }, testInfo) => {
+for (const { name: pageName, title, scripts } of PAGES) test(title, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name.includes('mobile'), 'desktop layout only');
   testInfo.setTimeout(testInfo.timeout + 240_000);
   await page.setViewportSize({ width: 1600, height: 1000 });
@@ -18,9 +23,11 @@ test('widgets behave as documented', async ({ page }, testInfo) => {
   page.on('pageerror', (e) => record(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') record(m.text()); });
 
-  const response = await page.goto('http://localhost:8000/widget_behaviour.html', { timeout: 60_000 });
+  const response = await page.goto(`http://localhost:8000/${pageName}.html`, { timeout: 60_000 });
   expect(response.status()).toBe(200);
-  await page.addScriptTag({ path: CHECKS });
+  for (const script of scripts) {
+    await page.addScriptTag({ path: path.resolve(__dirname, '..', script) });
+  }
   await page.waitForFunction(() => (window as any).widgetChecks.ready(), undefined, { timeout: 180_000 });
   await page.waitForTimeout(1000);
 

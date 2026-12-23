@@ -1,11 +1,12 @@
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
 import html
-import string
 import json
+import re
+import string
 
 from datamapplot.config import ConfigManager
 from datamapplot.fields import Field
-from datamapplot.widgets import normalize_location, SelectionWidget
+from datamapplot.widgets import _point_indices, normalize_location, SelectionWidget
 
 
 cfg = ConfigManager()
@@ -152,10 +153,34 @@ def _word_list(stop_words):
     return sorted(ENGLISH_STOP_WORDS) if stop_words is None else list(stop_words)
 
 
-def _check_columns(columns, context):
-    """Raise an error if the metadata lacks one of the columns."""
-    for column in columns or []:
-        Field(column).resolve(context.metadata)
+def _as_fields(columns):
+    """Fields for the given columns: names or fields, a single one or a list."""
+    if columns is None:
+        return None
+    if isinstance(columns, (str, Field)):
+        columns = [columns]
+    return [Field.of(column) for column in columns]
+
+
+def _resolve(fields, context):
+    """Check that the metadata has the columns, and find out their kinds."""
+    return fields and [field.resolve(context.metadata) for field in fields]
+
+
+def _fields_js(fields):
+    """The fields by the name of their column, for JavaScript."""
+    return _js({str(field.name): field.to_dict() for field in fields or []})
+
+
+def _names(fields):
+    return None if fields is None else [str(field.name) for field in fields]
+
+
+def _format_dependencies(fields):
+    """The scripts needed for the formats of fields."""
+    if any(field.format for field in fields or []):
+        return ["https://unpkg.com/d3@latest/dist/d3.min.js"]
+    return []
 
 
 def _add_handler(callback, other_triggers):
@@ -254,6 +279,21 @@ class DisplaySample(SelectionHandlerBase):
     font_family : str, optional
         The font family to use for the displayed text. Default is None.
 
+    fields : str, Field or list, optional
+        What to show for each point: columns of the metadata, or
+        :class:`~datamapplot.Field` objects. The first one is the text, and the
+        others are listed below it with their labels. With a ``template``, how to
+        format the columns in it. Default is None (the hover text).
+
+    template : str, optional
+        HTML to show for each point, with ``{column}`` for its metadata:
+        ``"<b>{title}</b> ({year})"``. The metadata itself is shown as plain
+        text, unless it is a ``Field`` with ``html=True`` among the ``fields``.
+        Default is None.
+
+    zoom_on_click : bool, optional
+        Whether clicking on an item moves the map to its point. Default is False.
+
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
 
@@ -268,14 +308,24 @@ class DisplaySample(SelectionHandlerBase):
         order=10,
         cdn_url="unpkg.com",
         other_triggers=None,
+        fields=None,
+        template=None,
+        zoom_on_click=False,
         **kwargs,
     ):
+        self._fields = _as_fields(fields)
         super().__init__(
             location=location,
             order=order,
-            dependencies=[f"https://{cdn_url}/jquery@3.7.1/dist/jquery.min.js"],
+            dependencies=[
+                f"https://{cdn_url}/jquery@3.7.1/dist/jquery.min.js",
+                *_format_dependencies(self._fields),
+            ],
             **kwargs,
         )
+        self.fields = fields
+        self.template = template
+        self.zoom_on_click = zoom_on_click
         self.n_samples = n_samples
         self.font_family = font_family
         self.other_triggers = other_triggers
@@ -300,19 +350,45 @@ class DisplaySample(SelectionHandlerBase):
             )
         ]
 
+    def prepare(self, context):
+        self._fields = _resolve(self._fields, context)
+        for name in re.findall(r"\{([^{}]+)\}", self.template or ""):
+            Field(name).resolve(context.metadata)
+
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
+        names = _names(self._fields) or ["hover_text"]
         return f"""
 // DisplaySample handler
 const container = document.getElementById("{container_id}");
 const display = document.getElementById("selection-display");
 
+const sampleTemplate = {_js(self.template)};
+const sampleFields = {_fields_js(self._fields)};
+const [mainField, ...otherFields] = {_js(names)};
+const zoomOnClick = {_js(bool(self.zoom_on_click))};
+
+function describePoint(i) {{
+    if (sampleTemplate !== null) return handlerTools.fillTemplate(sampleTemplate, i, sampleFields);
+    const format = name => handlerTools.formatHtml(datamap.metaData[name]?.[i], sampleFields[name]);
+    const others = otherFields
+        .filter(name => (datamap.metaData[name][i] ?? null) !== null)
+        .map(name => `<div class="dmp-muted">${{escapeHtml(sampleFields[name].label)}}: ${{format(name)}}</div>`);
+    return format(mainField) + others.join("");
+}}
+
 function populateList(selectedPoints) {{
     const list = document.createElement("ul");
     list.className = "dmp-text";
-    for (const text of handlerTools.texts(handlerTools.sample(selectedPoints, {self.n_samples}))) {{
-        list.appendChild(document.createElement("li")).textContent = text;
+    for (const i of handlerTools.sample(selectedPoints, {self.n_samples})) {{
+        const item = list.appendChild(document.createElement("li"));
+        item.innerHTML = describePoint(i);
+        if (!zoomOnClick) continue;
+        item.style.cursor = "pointer";
+        item.addEventListener("click", event => {{
+            if (!event.target.closest("a")) datamap.zoomToPoints([i]);
+        }});
     }}
     display.replaceChildren(list);
 }}
@@ -405,6 +481,10 @@ class WordCloud(SelectionHandlerBase):
         The location of the word cloud container on the page. Default is "bottom-right".
         Should be one of "top-left", "top-right", "bottom-left", or "bottom-right".
 
+    field : str or Field, optional
+        The metadata column with the text to take words from. Default is
+        "hover_text".
+
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
 
@@ -425,6 +505,7 @@ class WordCloud(SelectionHandlerBase):
         order=50,
         cdn_url="unpkg.com",
         other_triggers=None,
+        field="hover_text",
         **kwargs,
     ):
         super().__init__(
@@ -437,6 +518,7 @@ class WordCloud(SelectionHandlerBase):
             ],
             **kwargs,
         )
+        self.field = Field.of(field).name
         self.n_words = n_words
         self.width = width
         self.height = height
@@ -466,6 +548,10 @@ class WordCloud(SelectionHandlerBase):
             )
         ]
 
+    def prepare(self, context):
+        if self.field != "hover_text":
+            Field(self.field).resolve(context.metadata)
+
     def _color_scale_js(self):
         """A function in JavaScript from the size of a word to its color."""
         if self.color_scale is not None:
@@ -488,6 +574,7 @@ class WordCloud(SelectionHandlerBase):
 // WordCloud handler
 const stopWords = new Set({_js(self.stop_words)});
 const useIdf = {self.use_idf};
+const wordCloudColumn = {_js(str(self.field))};
 const _ROTATIONS = [0, -90, 90, -45, 45, -30, 30, -60, 60, -15, 15, -75, 75, -7.5, 7.5, -22.5, 22.5, -52.5, 52.5, -37.5, 37.5, -67.5, 67.5];
 const wordCloudItem = document.getElementById("{container_id}");
 
@@ -501,7 +588,7 @@ const wordCloudSvg = d3.select("#{container_id}").append("svg")
 // How much each word tells: words that many points have in common tell less
 let inverseFrequency = null;
 function computeInverseFrequency() {{
-    const allTexts = handlerTools.texts(datamap.selected.keys());
+    const allTexts = handlerTools.texts(datamap.selected.keys(), wordCloudColumn);
     const pointCounts = new Map();
     for (const text of allTexts) {{
         for (const word of handlerTools.countWords([text], stopWords).keys()) {{
@@ -584,7 +671,7 @@ const wordCloudCallback = handlerTools.withMetaData(selectedPoints => {{
         return;
     }}
     wordCloudItem.showWidget();
-    generateWordCloud(sizeWords(handlerTools.texts(handlerTools.sample(selectedPoints, 10000))));
+    generateWordCloud(sizeWords(handlerTools.texts(handlerTools.sample(selectedPoints, 10000), wordCloudColumn)));
 }});
 const debouncedWordCloudCallback = debounce(wordCloudCallback, 100);
 
@@ -1237,7 +1324,16 @@ class TagSelection(SelectionHandlerBase):
         Should be one of "top-left", "top-right", "bottom-left", or "bottom-right".
 
     max_height : str, optional
-        The maximum height of the tag container as a CSS descriptor string. Default is "95%".
+        The maximum height of the tag container as a CSS descriptor string. Default is "80vh".
+
+    initial_tags : dict, optional
+        Tags to start with, by name. Each is an array of the indices of its
+        points, or a boolean mask with a value for each point. The contents of a
+        file saved by the handler work too. Default is None.
+
+    allow_import : bool, optional
+        Whether to show a button for loading tags from a saved file. They are
+        added to those there are. Default is False.
     """
 
     def __init__(
@@ -1248,9 +1344,14 @@ class TagSelection(SelectionHandlerBase):
         width=308,
         max_height="80vh",
         other_triggers=None,
+        initial_tags=None,
+        allow_import=False,
         **kwargs,
     ):
         super().__init__(location=location, order=order, **kwargs)
+        self.initial_tags = initial_tags or {}
+        self.allow_import = allow_import
+        self._page_tags = {}
         if not tag_colors:
             self.tag_colors = _DEFAULT_TAG_COLORS
         else:
@@ -1270,6 +1371,12 @@ class TagSelection(SelectionHandlerBase):
             '<button id="save-tags" class="dmp-button" title="Download the tags">'
             "Save</button>"
         )
+        if self.allow_import:
+            heading_html = (
+                '<span class="dmp-row">'
+                '<button id="load-tags" class="dmp-button" title="Load tags from a file">'
+                f"Load</button>{heading_html}</span>"
+            )
         self._widgets = [
             SelectionWidget(
                 resizable=self.resizable,
@@ -1283,6 +1390,12 @@ class TagSelection(SelectionHandlerBase):
                 heading_html=heading_html,
             )
         ]
+
+    def prepare(self, context):
+        self._page_tags = {
+            str(name): _point_indices(points, context.n_points, f"tag {name!r}")
+            for name, points in self.initial_tags.items()
+        }
 
     @property
     def javascript(self):
@@ -1307,11 +1420,40 @@ class TagSelection(SelectionHandlerBase):
         if (event.key === "Enter") createNewTag();
     }});
     document.getElementById("save-tags").addEventListener("click", () => {{
-        const pointsByTag = Object.fromEntries(
-            Array.from(tags, ([name, tag]) => [name, Array.from(tag.points)])
-        );
-        handlerTools.download(JSON.stringify(pointsByTag, null, 2), "application/json", "tags.json");
+        handlerTools.download(JSON.stringify(getPointsByTag(), null, 2), "application/json", "tags.json");
     }});
+    document.getElementById("load-tags")?.addEventListener("click", () => {{
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = ".json,application/json";
+        input.addEventListener("change", async () => {{
+            try {{
+                importTags(JSON.parse(await input.files[0].text()));
+            }} catch (error) {{
+                alert(`Could not load the tags: ${{error.message}}`);
+            }}
+        }});
+        input.click();
+    }});
+
+    function getPointsByTag() {{
+        return Object.fromEntries(Array.from(tags, ([name, tag]) => [name, Array.from(tag.points)]));
+    }}
+
+    // Add tags from a file, all or none; points are added to tags that exist
+    function importTags(pointsByTag) {{
+        const isPoint = i => Number.isInteger(i) && i >= 0 && i < datamap.selected.length;
+        const isObject = pointsByTag !== null && typeof pointsByTag === "object" && !Array.isArray(pointsByTag);
+        if (!isObject || !Object.values(pointsByTag).every(points => Array.isArray(points) && points.every(isPoint))) {{
+            throw new Error("the file has no tags for the points of this map");
+        }}
+        for (const [name, points] of Object.entries(pointsByTag)) {{
+            const tag = tags.get(name);
+            if (tag) tag.points = tag.points.union(new Set(points));
+            else addTag(name, points);
+        }}
+        if (selectedTags.size > 0) selectTags();
+    }}
 
     function toggleTagSelection(name) {{
         if (!selectedTags.delete(name)) selectedTags.add(name);
@@ -1379,6 +1521,23 @@ class TagSelection(SelectionHandlerBase):
         updateTags();
     }}
 
+    Object.entries({_js(self._page_tags)}).forEach(([name, points]) => addTag(name, points));
+
+    datamap.widgets = datamap.widgets || {{}};
+    datamap.widgets[{_js(self._widgets[0].widget_id)}] = {{
+        importTags,
+        getState: () => ({{ tags: getPointsByTag(), selected: [...selectedTags] }}),
+        setState({{ tags: pointsByTag = {{}}, selected = [] }} = {{}}) {{
+            tags.clear();
+            selectedTags.clear();
+            tagList.replaceChildren();
+            importTags(pointsByTag);
+            selected.filter(name => tags.has(name)).forEach(name => selectedTags.add(name));
+            updateTags();
+            selectTags();
+        }},
+    }};
+
     {_add_handler("taggerCallback", self.other_triggers)}"""
 
     @property
@@ -1406,9 +1565,15 @@ class DataTable(SelectionHandlerBase):
 
     Parameters
     ----------
-    columns : list of str or None, optional
+    columns : list of str or Field, or None, optional
         The list of metadata columns to display. If None, all available columns will be shown.
         Default is None. With ``show_index``, ``"index"`` is the index of the point.
+        A :class:`~datamapplot.Field` sets the heading of a column, the format of
+        its values, or that they are HTML, such as links.
+
+    sort_by : str or tuple, optional
+        The column to sort by at first: its name, or ``(name, "desc")`` for the
+        largest first. Default is None (the first column).
 
     max_rows_per_page : int, optional
         The maximum number of rows to display per page. Default is 50.
@@ -1452,8 +1617,10 @@ class DataTable(SelectionHandlerBase):
         width=700,
         cdn_url="unpkg.com",
         other_triggers=None,
+        sort_by=None,
         **kwargs,
     ):
+        self._fields = _as_fields(columns)
         super().__init__(
             location=location,
             order=order,
@@ -1461,9 +1628,19 @@ class DataTable(SelectionHandlerBase):
                 f"https://{cdn_url}/jquery@3.7.1/dist/jquery.min.js",
                 "https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js",
                 "https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css",
+                *_format_dependencies(self._fields),
             ],
             **kwargs,
         )
+        self.sort_by = (sort_by, "asc") if isinstance(sort_by, str) else sort_by
+        if self.sort_by is not None:
+            if not sortable:
+                raise ValueError("sort_by needs sortable=True")
+            if len(self.sort_by) != 2 or self.sort_by[1] not in ("asc", "desc"):
+                raise ValueError(
+                    f"Invalid sort_by {sort_by!r}. Must be the name of a column, "
+                    'or (name, "asc") or (name, "desc")'
+                )
         self.columns = columns
         self.max_rows_per_page = max_rows_per_page
         self.show_index = show_index
@@ -1502,10 +1679,19 @@ class DataTable(SelectionHandlerBase):
         ]
 
     def prepare(self, context):
-        columns = self.columns or []
-        if self.show_index:
-            columns = [column for column in columns if column != "index"]
-        _check_columns(columns, context)
+        def resolve(field):
+            if self.show_index and field.name in ("index", "point_index"):
+                return field
+            return field.resolve(context.metadata)
+
+        if self._fields is not None:
+            self._fields = [resolve(field) for field in self._fields]
+        if self.sort_by is not None:
+            name = self.sort_by[0]
+            resolve(Field(name))
+            if self._fields and name not in _names(self._fields):
+                if not (self.show_index and name in ("index", "point_index")):
+                    raise ValueError(f"sort_by {name!r} is not among the columns")
 
     @property
     def javascript(self):
@@ -1521,6 +1707,8 @@ _dtContainer.style.display = "block"; // Always visible
 // Table state
 let dataTable = null;
 let tableContents = null;
+const tableFields = {_fields_js(self._fields)};
+const [sortColumn, sortDirection] = {_js(self.sort_by or [None, "asc"])};
 
 // Fit the table's scrolling rows to the container after the user resizes it
 const _dtContent = document.getElementById("{container_id}-content");
@@ -1570,7 +1758,7 @@ const dataTableCallback = handlerTools.withMetaData(selectedPoints => {{
     }}
     if (selectedPoints.length === 0) return;
 
-    tableContents = handlerTools.table(selectedPoints, {_js(self.columns)}, {_js(bool(self.show_index))});
+    tableContents = handlerTools.table(selectedPoints, {_js(_names(self._fields))}, {_js(bool(self.show_index))});
     const shorten = text => text.length > 100
         ? `<span title="${{escapeHtml(text)}}">${{escapeHtml(text.substring(0, 97))}}...</span>`
         : escapeHtml(text);
@@ -1588,7 +1776,9 @@ const dataTableCallback = handlerTools.withMetaData(selectedPoints => {{
     // Initialize DataTables
     dataTable = $('#selection-table').DataTable({{
         data: tableContents.rows,
-        columns: tableContents.columns.map(name => ({{ title: escapeHtml(name) }})),
+        columns: tableContents.columns.map(name => ({{ title: escapeHtml(tableFields[name]?.label ?? name) }})),
+        order: tableContents.columns.includes(sortColumn)
+            ? [[tableContents.columns.indexOf(sortColumn), sortDirection]] : [[0, 'asc']],
         pageLength: {self.max_rows_per_page},
         lengthMenu: [[{page_sizes}, -1], [{page_sizes}, "All"]],
         language: {{ search: "", searchPlaceholder: "Search" }},
@@ -1603,7 +1793,11 @@ const dataTableCallback = handlerTools.withMetaData(selectedPoints => {{
         columnDefs: [
             {{
                 targets: '_all',
-                render: (value, type) => type === 'display' ? shorten(String(value ?? '')) : value
+                render: (value, type, row, {{ col }}) => {{
+                    if (type !== 'display') return value;
+                    const field = tableFields[tableContents.columns[col]];
+                    return field?.html ? String(value ?? '') : shorten(handlerTools.formatValue(value, field));
+                }}
             }}
         ]
     }});
@@ -1738,6 +1932,10 @@ class ExportSelection(SelectionHandlerBase):
         Whether to show a dropdown to select export format. If False, uses export_format.
         Default is True.
 
+    columns : list of str or Field, optional
+        The metadata columns to export, instead of all or none of them. The label
+        of a :class:`~datamapplot.Field` is used as the heading. Default is None.
+
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
     """
@@ -1753,6 +1951,7 @@ class ExportSelection(SelectionHandlerBase):
         order=10,
         show_format_selector=True,
         other_triggers=None,
+        columns=None,
         **kwargs,
     ):
         super().__init__(
@@ -1765,6 +1964,8 @@ class ExportSelection(SelectionHandlerBase):
                 f"Invalid export_format {export_format!r}. "
                 "Must be one of: json, csv, tsv"
             )
+        self.columns = columns
+        self._fields = _as_fields(columns)
         self.export_format = export_format
         self.include_metadata = include_metadata
         self.include_indices = include_indices
@@ -1800,10 +2001,15 @@ class ExportSelection(SelectionHandlerBase):
             )
         ]
 
+    def prepare(self, context):
+        self._fields = _resolve(self._fields, context)
+
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
         columns = "null" if self.include_metadata else '["hover_text"]'
+        if self._fields is not None:
+            columns = _js(_names(self._fields))
         return f"""
 // ExportSelection handler
 document.getElementById("{container_id}").style.display = "block"; // Always visible
@@ -1819,8 +2025,11 @@ exportButton.onclick = () => {{
         return;
     }}
     const columns = ({columns})?.filter(name => name in datamap.metaData) ?? null;
+    const exportFields = {_fields_js(self._fields)};
+    const table = handlerTools.table(currentSelection, columns, {_js(bool(self.include_indices))});
+    table.columns = table.columns.map(name => exportFields[name]?.label ?? name);
     handlerTools.downloadTable(
-        handlerTools.table(currentSelection, columns, {_js(bool(self.include_indices))}),
+        table,
         formatSelect ? formatSelect.value : {_js(self.export_format)},
         {_js(str(self.filename_prefix))} + `_${{currentSelection.length}}_items`
     );
@@ -1841,6 +2050,19 @@ function exportCallback(selectedPoints) {{
         return ""
 
 
+# The statistics of numbers, and the names to show for them
+_STATISTICS = {
+    "mean": "Mean",
+    "median": "Median",
+    "std": "Std",
+    "min": "Min",
+    "max": "Max",
+    "sum": "Sum",
+    "count": "Count",
+    "missing": "Missing",
+}
+
+
 class Statistics(SelectionHandlerBase):
     """A selection handler that displays statistical summaries of the selected data compared
     to the overall dataset. Shows selection size, and if text data is available, provides
@@ -1849,13 +2071,22 @@ class Statistics(SelectionHandlerBase):
 
     Parameters
     ----------
-    numeric_columns : list of str or None, optional
+    numeric_columns : list of str or Field, or None, optional
         List of numeric metadata columns to compute statistics for. If None, will attempt
-        to auto-detect numeric columns. Default is None.
+        to auto-detect numeric columns. Default is None. A :class:`~datamapplot.Field`
+        sets the name to show, and the format of the numbers.
 
-    categorical_columns : list of str or None, optional
+    categorical_columns : list of str or Field, or None, optional
         List of categorical metadata columns to show distribution for. If None, no categorical
         distributions are shown. Default is None.
+
+    statistics : list of str, optional
+        What to show for each numeric column, in this order: "mean", "median", "std",
+        "min", "max", "sum", "count" (of values that are not missing) and "missing".
+        Default is the first five.
+
+    n_categories : int, optional
+        The number of categories to list for each categorical column. Default is 5.
 
     show_text_stats : bool, optional
         Whether to compute and show text statistics (word counts, unique words) from hover_text.
@@ -1885,13 +2116,29 @@ class Statistics(SelectionHandlerBase):
         order=50,
         width=350,
         other_triggers=None,
+        statistics=None,
+        n_categories=5,
         **kwargs,
     ):
+        self._numeric_fields = _as_fields(numeric_columns)
+        self._categorical_fields = _as_fields(categorical_columns)
         super().__init__(
             location=location,
             order=order,
+            dependencies=_format_dependencies(
+                [*(self._numeric_fields or []), *(self._categorical_fields or [])]
+            ),
             **kwargs,
         )
+        if statistics is None:
+            statistics = list(_STATISTICS)[:5]
+        unknown = [name for name in statistics if name not in _STATISTICS]
+        if unknown:
+            raise ValueError(
+                f"Unknown statistics: {unknown}. Must be among: {', '.join(_STATISTICS)}"
+            )
+        self.statistics = list(statistics)
+        self.n_categories = n_categories
         self.numeric_columns = numeric_columns
         self.categorical_columns = categorical_columns
         self.show_text_stats = show_text_stats
@@ -1915,8 +2162,8 @@ class Statistics(SelectionHandlerBase):
         ]
 
     def prepare(self, context):
-        _check_columns(self.numeric_columns, context)
-        _check_columns(self.categorical_columns, context)
+        self._numeric_fields = _resolve(self._numeric_fields, context)
+        self._categorical_fields = _resolve(self._categorical_fields, context)
 
     @property
     def javascript(self):
@@ -1926,16 +2173,23 @@ class Statistics(SelectionHandlerBase):
 document.getElementById("{container_id}").style.display = "block"; // Always visible
 const statsContent = document.getElementById("stats-content");
 const showTextStats = {_js(bool(self.show_text_stats))};
-const categoricalColumns = {_js(self.categorical_columns or [])};
-let numericColumns = {_js(self.numeric_columns)};
+const categoricalColumns = {_js(_names(self._categorical_fields) or [])};
+let numericColumns = {_js(_names(self._numeric_fields))};
+const categoricalFields = {_fields_js(self._categorical_fields)};
+const numericFields = {_fields_js(self._numeric_fields)};
+const shownStatistics = {_js([[_STATISTICS[name], name] for name in self.statistics])};
 
 function computeStats(values) {{
     const sorted = handlerTools.numbers(values).sort((a, b) => a - b);
-    if (sorted.length === 0) return null;
-    const mean = sorted.reduce((a, b) => a + b, 0) / sorted.length;
+    const counts = {{ count: sorted.length, missing: values.length - sorted.length }};
+    if (sorted.length === 0) return counts;
+    const sum = sorted.reduce((a, b) => a + b, 0);
+    const mean = sum / sorted.length;
     const variance = sorted.reduce((total, v) => total + (v - mean) ** 2, 0) / sorted.length;
     const middle = Math.floor(sorted.length / 2);
     return {{
+        ...counts,
+        sum,
         mean,
         std: Math.sqrt(variance),
         min: sorted[0],
@@ -1998,20 +2252,25 @@ function renderStats(selectedPoints) {{
 
     globalStats.columns.forEach((all, col) => {{
         const stats = computeStats(selectedPoints.map(i => metaData[col][i]));
-        const show = (values, key) => values === null ? '–' : values[key].toFixed(2);
-        html += section(col, compared, [
-            ['Mean', 'mean'], ['Median', 'median'], ['Std', 'std'], ['Min', 'min'], ['Max', 'max'],
-        ].map(([label, key]) => [label, show(stats, key), show(all, key)]));
+        const field = numericFields[col];
+        const show = (values, key) => {{
+            if (values[key] === undefined) return '–';
+            if (key === 'count' || key === 'missing') return values[key];
+            return field?.format ? escapeHtml(d3.format(field.format)(values[key])) : values[key].toFixed(2);
+        }};
+        html += section(field?.label ?? col, compared, shownStatistics.map(
+            ([label, key]) => [label, show(stats, key), show(all, key)]
+        ));
     }});
 
     categoricalColumns.forEach(col => {{
         const counts = new Map();
         selectedPoints.forEach(i => {{
-            const value = metaData[col][i] ?? '(missing)';
+            const value = handlerTools.formatValue(metaData[col][i] ?? null, categoricalFields[col]) || '(missing)';
             counts.set(value, (counts.get(value) || 0) + 1);
         }});
-        const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5);
-        html += section(`${{col}} (top 5)`, ['Points', 'Share'], top.map(
+        const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, {self.n_categories});
+        html += section(`${{categoricalFields[col].label}} (top {self.n_categories})`, ['Points', 'Share'], top.map(
             ([value, count]) => [value, count, percentage(count, selectedPoints.length)]
         ));
     }});
@@ -2063,10 +2322,16 @@ class Histogram(SelectionHandlerBase):
 
     Parameters
     ----------
-    field : str, list of str, or None, optional
+    field : str, Field, list of these, or None, optional
         The metadata field(s) to create histograms for. Can be a single field name,
         a list of field names, or None. If None, starts with first available non-hover_text
-        field. Default is None.
+        field. Default is None. A :class:`~datamapplot.Field` sets the name to show,
+        the format of the values, and the ``kind``: with "category", numbers get a bar
+        for each value. Dates get a bar for each value as formatted, so the format
+        "%Y" counts the points of each year.
+
+    available_fields : list of str or Field, optional
+        The metadata fields that readers can add. Default is None (all of them).
 
     bins : int, optional
         Number of bins for numeric field histograms. Default is 20.
@@ -2119,6 +2384,7 @@ class Histogram(SelectionHandlerBase):
         height=400,
         cdn_url="unpkg.com",
         other_triggers=None,
+        available_fields=None,
         **kwargs,
     ):
         super().__init__(
@@ -2130,12 +2396,10 @@ class Histogram(SelectionHandlerBase):
             **kwargs,
         )
         # Support both single field and list of fields
-        if isinstance(field, (list, tuple)):
-            self.initial_fields = list(field)
-        elif field is not None:
-            self.initial_fields = [field]
-        else:
-            self.initial_fields = []
+        self._fields = _as_fields(field) or []
+        self.initial_fields = [field.name for field in self._fields]
+        self.available_fields = available_fields
+        self._available_fields = _as_fields(available_fields)
 
         if len(self.initial_fields) > max_fields:
             raise ValueError(
@@ -2181,7 +2445,8 @@ class Histogram(SelectionHandlerBase):
         ]
 
     def prepare(self, context):
-        _check_columns(self.initial_fields, context)
+        self._fields = _resolve(self._fields, context)
+        self._available_fields = _resolve(self._available_fields, context)
 
     @property
     def javascript(self):
@@ -2212,7 +2477,9 @@ const histogramSvg = d3.select("#histogram-svg-wrapper").append("svg")
 // State variables
 let selectedFields = {_js(self.initial_fields)};
 const showComparison = {_js(bool(self.show_comparison))};
-let availableFields = [];
+const fieldOptions = {_fields_js([*(self._available_fields or []), *self._fields])};
+const getLabel = field => fieldOptions[field]?.label ?? field;
+let availableFields = {_js(_names(self._available_fields))};
 let fieldColors = {{}};
 let currentMode = "{self.default_mode}";
 let currentSelection = [];
@@ -2320,7 +2587,7 @@ function renderChips() {{
             <span class="dmp-swatch"></span><span></span>
             <button class="dmp-button icon danger" title="Remove">${{widgetIcons.close}}</button>`;
         chip.children[0].style.backgroundColor = getFieldColor(field);
-        chip.children[1].textContent = field;
+        chip.children[1].textContent = getLabel(field);
         const removeBtn = chip.children[2];
         removeBtn.onclick = (e) => {{
             e.stopPropagation();
@@ -2344,7 +2611,7 @@ function updateModeOptions() {{
     
     selectedFields.forEach(field => {{
         if (!datamap.metaData || !datamap.metaData[field]) return;
-        const isNumeric = handlerTools.isNumeric(datamap.metaData[field]);
+        const isNumeric = isNumericField(field);
         
         if (isNumeric) allCategorical = false;
         else allNumeric = false;
@@ -2383,14 +2650,18 @@ function addModeOption(value, label) {{
 
 // Values of a field at the given points, without missing ones
 function getValues(field, points) {{
-    return points.map(i => datamap.metaData[field][i]).filter(v => v !== null && v !== undefined);
+    const values = points.map(i => datamap.metaData[field][i]).filter(v => v !== null && v !== undefined);
+    const options = fieldOptions[field];
+    return options?.format && !isNumericField(field)
+        ? values.map(value => handlerTools.formatValue(value, options)) : values;
 }}
 
 // Whether a field is numeric does not depend on the selection
 const numericFields = new Map();
 function isNumericField(field) {{
     if (!numericFields.has(field)) {{
-        numericFields.set(field, handlerTools.isNumeric(datamap.metaData[field]));
+        const kind = fieldOptions[field]?.kind;
+        numericFields.set(field, (!kind || kind === "number") && handlerTools.isNumeric(datamap.metaData[field]));
     }}
     return numericFields.get(field);
 }}
@@ -2438,7 +2709,7 @@ function createCategoricalDistribution(values, maxCategories) {{
 function initializeFields() {{
     if (!datamap.metaData) return;
     
-    availableFields = Object.keys(datamap.metaData).filter(key => key !== 'hover_text');
+    availableFields ??= Object.keys(datamap.metaData).filter(key => key !== 'hover_text');
     
     if (availableFields.length === 0) return;
     
@@ -2483,7 +2754,7 @@ function updateFieldSelector() {{
         .forEach(field => {{
             const option = document.createElement("option");
             option.value = field;
-            option.textContent = field;
+            option.textContent = getLabel(field);
             fieldSelector.appendChild(option);
         }});
     
@@ -2612,6 +2883,13 @@ function renderOverlaid(selectedPoints) {{
     }}
 }}
 
+// Use the format of the fields on an axis, if they agree
+function formatTicks(axis, fields) {{
+    const formats = new Set(fields.map(field => fieldOptions[field]?.format));
+    const [format] = formats;
+    return formats.size === 1 && format ? axis.tickFormat(d3.format(format)) : axis;
+}}
+
 // Overlaid numeric histograms
 function renderOverlaidNumeric(g, fieldsData) {{
     // Find global min/max across all fields
@@ -2646,7 +2924,7 @@ function renderOverlaidNumeric(g, fieldsData) {{
     // Axes
     g.append("g")
         .attr("transform", `translate(0,${{chartHeight}})`)
-        .call(d3.axisBottom(x).ticks(5))
+        .call(formatTicks(d3.axisBottom(x).ticks(5), selectedFields))
         .selectAll("text");
     
     g.append("g")
@@ -2698,7 +2976,7 @@ function renderSingleNumericHistogram(g, field, values, height) {{
         values, {self.bins}, showComparison ? d3.extent(handlerTools.numbers(overall)) : null
     );
     if (bins.length === 0) {{
-        renderFieldLabel(g, `${{field}} (no values)`, chartWidth, getFieldColor(field));
+        renderFieldLabel(g, `${{getLabel(field)}} (no values)`, chartWidth, getFieldColor(field));
         return;
     }}
     const overallBins = scaleCounts(createHistogramBins(overall, {self.bins}), values.length / overall.length);
@@ -2734,14 +3012,14 @@ function renderSingleNumericHistogram(g, field, values, height) {{
     // Axes
     g.append("g")
         .attr("transform", `translate(0,${{height}})`)
-        .call(d3.axisBottom(x).ticks(3))
+        .call(formatTicks(d3.axisBottom(x).ticks(3), [field]))
         .selectAll("text");
     
     g.append("g")
         .call(d3.axisLeft(y).ticks(3))
         .selectAll("text");
     
-    renderFieldLabel(g, field, chartWidth, getFieldColor(field));
+    renderFieldLabel(g, getLabel(field), chartWidth, getFieldColor(field));
 }}
 
 // Single categorical chart for separate and faceted mode
@@ -2790,7 +3068,7 @@ function renderSingleCategoricalChart(g, field, values, height, width = chartWid
         .call(d3.axisLeft(y).ticks(3))
         .selectAll("text");
     
-    renderFieldLabel(g, field, width, getFieldColor(field));
+    renderFieldLabel(g, getLabel(field), width, getFieldColor(field));
 }}
 
 function renderFieldLabel(g, text, width, color) {{
@@ -2976,6 +3254,19 @@ const histogramCallback = handlerTools.withMetaData(selectedPoints => {{
 
 // Offer the fields as soon as they are known (the container starts collapsed)
 datamap.metaDataLoaded.then(initializeFields);
+
+datamap.widgets = datamap.widgets || {{}};
+datamap.widgets[{_js(self._widgets[0].widget_id)}] = {{
+    getState: () => ({{ fields: [...selectedFields], mode: currentMode }}),
+    setState({{ fields = [], mode = currentMode }} = {{}}) {{
+        selectedFields = fields.filter(field => field in datamap.metaData);
+        currentMode = mode;
+        renderChips();
+        updateFieldSelector();
+        updateModeOptions();
+        renderHistogram(currentSelection);
+    }},
+}};
 
 {_add_handler("histogramCallback", self.other_triggers)}"""
 

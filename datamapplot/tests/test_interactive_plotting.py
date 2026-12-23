@@ -199,12 +199,11 @@ def test_widget_gallery(html_dir):
 
 
 @pytest.mark.interactive
-def test_widget_behaviour_page(html_dir):
-    """Build the page for interactive_tests/tests/widget_behaviour.spec.ts."""
-    path = (
-        Path(__file__).parent.parent / "interactive_tests" / "widget_behaviour.py"
-    )
-    spec = importlib.util.spec_from_file_location("widget_behaviour", path)
+@pytest.mark.parametrize("name", ["widget_behaviour", "widget_options"])
+def test_widget_behaviour_page(html_dir, name):
+    """Build the pages for interactive_tests/tests/widget_behaviour.spec.ts."""
+    path = Path(__file__).parent.parent / "interactive_tests" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 

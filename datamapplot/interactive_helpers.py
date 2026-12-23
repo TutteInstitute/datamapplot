@@ -565,13 +565,13 @@ def default_colormap_options(values_dict):
         elif is_datetime64_any_dtype(values):
             colormap_metadata["kind"] = "datetime"
             colormap_metadata["cmap"] = DEFAULT_CONTINUOUS_COLORMAPS[
-                continuous_cmap_counter
+                continuous_cmap_counter % len(DEFAULT_CONTINUOUS_COLORMAPS)
             ]
             continuous_cmap_counter += 1
         else:
             colormap_metadata["kind"] = "continuous"
             colormap_metadata["cmap"] = DEFAULT_CONTINUOUS_COLORMAPS[
-                continuous_cmap_counter
+                continuous_cmap_counter % len(DEFAULT_CONTINUOUS_COLORMAPS)
             ]
             continuous_cmap_counter += 1
 
@@ -1610,6 +1610,10 @@ def build_colormap_data(colormap_rawdata, colormap_metadata, base_colors):
 
         if "show_legend" in metadata:
             colormap["showLegend"] = metadata["show_legend"]
+        # Set for the fields of a ColormapSelectorWidget
+        for name, key in [("metadata_field", "metadataField"), ("format", "format")]:
+            if metadata.get(name) is not None:
+                colormap[key] = metadata[name]
 
         colormaps.append(colormap)
 
@@ -1617,7 +1621,16 @@ def build_colormap_data(colormap_rawdata, colormap_metadata, base_colors):
             colormap["colorMapping"] = metadata["color_mapping"]
             colormap["kind"] = "categorical"
             colors_array = (
-                np.array([to_rgba(metadata["color_mapping"][val]) for val in rawdata])
+                np.array(
+                    [
+                        (
+                            to_rgba(metadata["color_mapping"][val])
+                            if val is not None
+                            else (0, 0, 0, 0)
+                        )
+                        for val in rawdata
+                    ]
+                )
                 * 255
             ).astype(np.uint8)
         else:
@@ -1631,6 +1644,8 @@ def build_colormap_data(colormap_rawdata, colormap_metadata, base_colors):
         if mapping:
             # The selector shows the colors of the legend
             colormap["swatchColors"] = list(mapping.values())
+            counts = pd.Series(rawdata).dropna().astype(str).value_counts()
+            colormap["counts"] = {name: int(n) for name, n in counts.items()}
         legend_colors = {to_rgba(color) for color in mapping.values()}
         if len(legend_colors) < len(mapping) < 2**16:
             # Several categories share a color, so clicking on one of them in the

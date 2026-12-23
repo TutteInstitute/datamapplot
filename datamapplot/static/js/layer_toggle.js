@@ -16,6 +16,7 @@ class LayerToggle {
                 { id: 'boundaryLayer', label: 'Cluster Boundaries' }
             ],
             showOpacity: options.showOpacity !== undefined ? options.showOpacity : true,
+            heading: options.heading ?? 'Map Layers',
         };
 
         this.idSuffix = options.idSuffix || '';
@@ -62,12 +63,12 @@ class LayerToggle {
                     Math.sqrt(opacity) * 100}">
             <span id="layer-${id}-opacity-value${idSuffix}" class="dmp-muted opacity-value">${Math.round(opacity * 100)}%</span>`;
         this.container.innerHTML = `
-            <div class="dmp-heading">Map Layers</div>
-            <div class="layers-list">${this.options.layers.map(layer => `
+            ${this.options.heading ? `<div class="dmp-heading">${escapeHtml(this.options.heading)}</div>` : ''}
+            <div class="layers-list">${this.options.layers.map(layer => ({ ...layer, ...this.layerStates.get(layer.id) })).map(layer => `
                 <div class="layer-item" data-layer-id="${layer.id}">
                     <input type="checkbox" id="layer-${layer.id}-visible${idSuffix}" ${layer.visible ? 'checked' : ''}>
                     <label for="layer-${layer.id}-visible${idSuffix}">${escapeHtml(layer.label)}</label>
-                    ${this.options.showOpacity ? slider(layer) : ''}
+                    ${layer.show_opacity ?? this.options.showOpacity ? slider(layer) : ''}
                 </div>`).join('')}
             </div>`;
     }
@@ -83,20 +84,18 @@ class LayerToggle {
             }
 
             // Opacity slider
-            if (this.options.showOpacity) {
-                const slider = document.getElementById(`layer-${layer.id}-opacity${this.idSuffix}`);
-                const valueDisplay = document.getElementById(`layer-${layer.id}-opacity-value${this.idSuffix}`);
+            const slider = document.getElementById(`layer-${layer.id}-opacity${this.idSuffix}`);
+            const valueDisplay = document.getElementById(`layer-${layer.id}-opacity-value${this.idSuffix}`);
 
-                if (slider && valueDisplay) {
-                    slider.addEventListener('input', (e) => {
-                        const sliderValue = parseInt(e.target.value) / 100;
-                        // Apply quadratic transform for better perceptual control
-                        // This makes lower opacity values more responsive
-                        const opacity = sliderValue * sliderValue;
-                        valueDisplay.textContent = `${Math.round(opacity * 100)}%`;
-                        this.setLayerOpacity(layer.id, opacity);
-                    });
-                }
+            if (slider && valueDisplay) {
+                slider.addEventListener('input', (e) => {
+                    const sliderValue = parseInt(e.target.value) / 100;
+                    // Apply quadratic transform for better perceptual control
+                    // This makes lower opacity values more responsive
+                    const opacity = sliderValue * sliderValue;
+                    valueDisplay.textContent = `${Math.round(opacity * 100)}%`;
+                    this.setLayerOpacity(layer.id, opacity);
+                });
             }
         });
     }
@@ -127,6 +126,20 @@ class LayerToggle {
             state.opacity = opacity;
             this.datamap.setLayerOpacity(layerId, opacity);
         }
+    }
+
+    getState() {
+        return { layers: structuredClone(this.getAllLayerStates()) };
+    }
+
+    setState({ layers = {} } = {}) {
+        for (const [layerId, { visible, opacity }] of Object.entries(layers)) {
+            if (!this.layerStates.has(layerId)) continue;
+            this.setLayerVisibility(layerId, visible);
+            this.setLayerOpacity(layerId, opacity);
+        }
+        this.render();
+        this.attachEventListeners();
     }
 
     getLayerState(layerId) {
