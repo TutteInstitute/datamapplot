@@ -1407,7 +1407,7 @@ class TestAnnotationWidget:
         assert widget.allow_rectangles is True
         assert widget.default_text_color is None  # the theme text colour
         assert widget.default_text_size == 14
-        assert widget.default_stroke_color == "#FF0000"
+        assert widget.default_stroke_color is None  # the theme's red
         assert widget.default_stroke_width == 2
         assert widget.default_fill_opacity == 0.2
         assert widget.enable_export is True
@@ -1482,8 +1482,8 @@ class TestAnnotationWidget:
     def test_initial_annotations(self):
         """Test annotation widget with initial annotations."""
         annotations = [
-            {"type": "text", "x": 0, "y": 0, "content": "Hello"},
-            {"type": "arrow", "x1": 0, "y1": 0, "x2": 1, "y2": 1},
+            {"type": "text", "position": {"x": 0, "y": 0}, "text": "Hello"},
+            {"type": "arrow", "start": {"x": 0, "y": 0}, "end": {"x": 1, "y": 1}},
         ]
         widget = AnnotationWidget(initial_annotations=annotations)
         assert widget.initial_annotations == annotations
