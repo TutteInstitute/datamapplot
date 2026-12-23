@@ -71,19 +71,38 @@ class MultiWeightTextLayer extends deck.TextLayer {
   }
 }
 
+// deck.gl's SDF renderer (TinySDF) starts each glyph at its origin and makes it
+// `right - left` wide. For a character with ink to the left of its origin, such
+// as "j", that cuts off its right-hand side. Rendering it between two spaces
+// moves the origin so that all of the ink fits.
+function padOverhangingCharacters({fontFamily, fontWeight, fontSize, sdf}, characters) {
+  const padded = new Map();
+  if (!sdf) return padded;
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  for (const char of characters) {
+    const {actualBoundingBoxLeft, width} = ctx.measureText(char);
+    if (actualBoundingBoxLeft > 0) padded.set(char, {text: ` ${char} `, advance: width});
+  }
+  return padded;
+}
+
 function combineFontAtlases(manager, settings, glyphs, maxSize) {
   const parts = [];
   let width = 0;
   let height = 0;
   for (const [weight, aliases] of glyphs) {
-    manager.setProps({...settings, fontWeight: weight, characterSet: new Set(aliases.keys())});
+    const padded = padOverhangingCharacters(
+      {...manager.props, ...settings, fontWeight: weight}, aliases.keys());
+    const characterSet = new Set(Array.from(aliases.keys(), c => padded.get(c)?.text ?? c));
+    manager.setProps({...settings, fontWeight: weight, characterSet});
     const {atlas} = manager;
     width = Math.max(width, atlas.width);
     height += atlas.height;
     if (width > maxSize || height > maxSize) {
       throw new Error('Combined label atlas exceeds the GPU texture size limit');
     }
-    parts.push({atlas, aliases});
+    parts.push({atlas, aliases, padded, buffer: manager.props.buffer});
   }
 
   const canvas = document.createElement('canvas');
@@ -92,11 +111,18 @@ function combineFontAtlases(manager, settings, glyphs, maxSize) {
   const ctx = canvas.getContext('2d');
   const mapping = {};
   let y = 0;
-  for (const {atlas, aliases} of parts) {
+  for (const {atlas, aliases, padded, buffer} of parts) {
     ctx.drawImage(atlas.data, 0, y);
     for (const [char, alias] of aliases) {
       // Copy the metrics, since the source mapping belongs to deck.gl's cache.
-      const frame = atlas.mapping[char];
+      const pad = padded.get(char);
+      const frame = {...atlas.mapping[pad?.text ?? char]};
+      if (pad) {
+        // Glyphs are centred on their advance. Use the whole atlas cell, which
+        // is symmetric about the character, and leave the spaces out of layout.
+        frame.width = frame.layoutWidth + 2 * buffer;
+        frame.layoutWidth = pad.advance;
+      }
       mapping[alias] = {...frame, y: frame.y + y};
     }
     y += atlas.height;

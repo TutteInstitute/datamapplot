@@ -952,6 +952,16 @@ class DataMap {
     this.deckgl.setProps({ layers: [...this.layers] });
   }
 
+  // The view as the user has moved it.  viewManager.getViewState() without a
+  // view id returns the initial view state, however far the map has moved.
+  _currentViewState() {
+    const manager = this.deckgl.viewManager;
+    const viewport = manager && manager.getViewports()[0];
+    return viewport
+      ? manager.getViewState(viewport.id)
+      : this.deckgl.props.initialViewState;
+  }
+
   _updateDensityCrossfade(viewState) {
     if (!this._densityOverviewConfig) return;
 
@@ -1178,10 +1188,7 @@ class DataMap {
     // appropriate crossfade state for the current zoom level.
     if (overviewActive && overviewSuppressionChanged && !suppressOverview) {
       this._densityOverviewLastT = null;
-      const viewState = this.deckgl.viewManager
-        ? this.deckgl.viewManager.getViewState()
-        : this.deckgl.props.initialViewState;
-      this._updateDensityCrossfade(viewState);
+      this._updateDensityCrossfade(this._currentViewState());
     }
 
     // Update label visibility when search filter is active

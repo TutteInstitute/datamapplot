@@ -354,16 +354,18 @@ class TestRenderHtmlBasic:
         simple_point_data[["r", "g", "b"]] = np.uint8(128)
         labels = pd.DataFrame(
             {
-                "label": ["Atlas\nCafé", "Café\nAtlas"],
-                "x": 0.0,
-                "y": 0.0,
+                # The last label is for the glyph test ("j" has ink to the left
+                # of its origin). It is green, so the ink counts ignore it.
+                "label": ["Atlas\nCafé", "Café\nAtlas", "j"],
+                "x": [0.0, 0.0, 1.0],
+                "y": [0.0, 0.0, 1.0],
                 "size": 20,
-                "r": [255, 0],
-                "g": 0,
-                "b": [0, 255],
+                "r": [255, 0, 0],
+                "g": [0, 0, 255],
+                "b": [0, 255, 0],
                 "a": 255,
-                "layerIdx": [0, 1],
-                "relatedPoints": [[0], [1]],
+                "layerIdx": [0, 1, 0],
+                "relatedPoints": [[0], [1], [2]],
             }
         )
         html = render_html(
