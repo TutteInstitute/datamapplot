@@ -1,5 +1,5 @@
 
-LAYER_ORDER = ['imageLayer', 'densityOverviewLayer', 'dataPointLayer', 'hexagonLayer', 'boundaryLayer', 'labelLayer'];
+LAYER_ORDER = ['imageLayer', 'densityOverviewLayer', 'dataPointLayer', 'markedPointsLayer', 'hexagonLayer', 'boundaryLayer', 'labelLayer'];
 
 function getLayerIndex(object) {
   // Exact match first
@@ -258,6 +258,9 @@ class DataMap {
     this._selectionListeners = new Map();
     this._pendingLassoHandlers = [];
     this._pointColorsListeners = new Map();
+    // Points marked with a ring, and what else can be done with a point, by who asks for it
+    this._markedPoints = new Map();
+    this._pointActions = new Map();
 
     // Histograms showing the selection, by the id of their own selection.
     this._histograms = new Map();
@@ -430,6 +433,57 @@ class DataMap {
     this._pointColorsListeners.delete(id);
   }
 
+  /**
+   * Something readers can do with a point, offered in the card that touch
+   * screens show for a tap.
+   * @param {string} id   Unique key.
+   * @param {Object} action  { label, run }, where run gets the index of the point.
+   */
+  addPointAction(id, action) {
+    this._pointActions.set(id, action);
+  }
+
+  /** The actions added with addPointAction. */
+  getPointActions() {
+    return [...this._pointActions.values()];
+  }
+
+  /**
+   * Mark points with a ring, instead of those marked before with the same id.
+   * @param {string} id   Unique key.
+   * @param {Iterable<number>} indices  Empty to remove the marks.
+   */
+  markPoints(id, indices) {
+    this._markedPoints.set(id, [...indices]);
+    const points = [...new Set([...this._markedPoints.values()].flat())];
+    const others = this.layers.filter(({ id }) => id !== 'markedPointsLayer');
+    if (points.length === 0 && others.length === this.layers.length) return;
+    this.layers = others;
+    if (points.length > 0) {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--dmp-accent-color)';
+      document.body.append(probe);
+      const color = getComputedStyle(probe).color.match(/[\d.]+/g).slice(0, 3).map(Number);
+      probe.remove();
+      this.layers.push(new deck.ScatterplotLayer({
+        id: 'markedPointsLayer',
+        data: points,
+        getPosition: (i) => [this.pointData.x[i], this.pointData.y[i]],
+        getRadius: 9,
+        radiusUnits: 'pixels',
+        filled: false,
+        stroked: true,
+        getLineColor: color,
+        getLineWidth: 3,
+        lineWidthUnits: 'pixels',
+        pickable: false,
+        parameters: { depthTest: false },
+      }));
+      this.layers.sort((a, b) => getLayerIndex(a) - getLayerIndex(b));
+    }
+    this.deckgl.setProps({ layers: [...this.layers] });
+  }
+
   _emit(listeners, name) {
     for (const handler of listeners.values()) {
       try { handler(); } catch (e) {
@@ -458,22 +512,29 @@ class DataMap {
    * @param {boolean} options.notify  Whether to call the view-state listeners.
    */
   setViewState(viewState, { notify = true } = {}) {
-    this.deckgl.setProps({ initialViewState: { pitch: 0, bearing: 0, ...viewState } });
+    // deck.gl does nothing if it gets the same state again, even if readers have
+    // moved the map since; the number makes it a different one.
+    this._viewStateNumber = (this._viewStateNumber ?? 0) + 1;
+    this.deckgl.setProps({
+      initialViewState: { pitch: 0, bearing: 0, ...viewState, number: this._viewStateNumber },
+    });
     if (notify) this.notifyViewStateChange(viewState, { force: true });
   }
 
   /**
    * Move the map so that some bounds fill the view.
    * @param {Array<number>} bounds  [xmin, xmax, ymin, ymax]
+   * @param {Object} options
+   * @param {number} options.duration  How long this takes, in milliseconds.
    */
-  zoomToBounds(bounds) {
+  zoomToBounds(bounds, { duration = 1000 } = {}) {
     const { viewportWidth, viewportHeight } = getInitialViewportSize();
     const { zoomLevel, dataCenter } = calculateZoomLevel(bounds, viewportWidth, viewportHeight);
     this.setViewState({
       latitude: dataCenter[1],
       longitude: dataCenter[0],
       zoom: zoomLevel,
-      transitionDuration: 1000,
+      transitionDuration: duration,
     });
   }
 

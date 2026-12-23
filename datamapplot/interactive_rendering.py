@@ -1554,7 +1554,10 @@ def render_html(
         prepared_widget_data = prepare_widgets(
             all_widgets,
             WidgetContext(
-                metadata=hover_data, labels=label_dataframe, points=point_data
+                metadata=hover_data,
+                labels=label_dataframe,
+                points=point_data,
+                widgets=tuple(all_widgets),
             ),
         )
         # Handlers show and hide their own panels.
@@ -1603,8 +1606,10 @@ def render_html(
         if prepared_widget_data:
             encoded_widget_data["widgets"] = prepared_widget_data
         other_font_families = font_families_from_widgets(all_widgets)
+        widgets_need_d3 = any(widget.needs_d3 for widget in all_widgets)
     else:
         other_font_families = []
+        widgets_need_d3 = False
     if widget_theme and widget_theme.get("font_family"):
         other_font_families.append(widget_theme["font_family"])
     # The main font is embedded anyway.
@@ -1620,7 +1625,7 @@ def render_html(
     # Pepare JS/CSS dependencies for embedding in the HTML template
     dependencies_ctx = {
         "js_dependency_urls": get_js_dependency_urls(
-            enable_histogram,
+            enable_histogram or widgets_need_d3,
             enable_topic_tree,
             enable_colormap_selector,
             selection_handler,

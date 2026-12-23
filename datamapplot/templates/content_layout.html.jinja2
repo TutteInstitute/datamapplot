@@ -3,7 +3,7 @@
 {# Macro to render a widget, optionally wrapping in a collapsible container #}
 {% macro render_widget(widget) %}
 {%- if widget.collapsible %}
-<div class="collapsible-wrapper{% if 'stack-box' in widget.html %} stack-box{% endif %}" data-widget-id="{{ widget.widget_id }}">
+<div class="collapsible-wrapper" data-widget-id="{{ widget.widget_id }}">
   <div class="collapsible-header container-box">
     <span class="collapse-chevron dmp-chevron"></span>
     <span class="collapsible-title">{{ widget.title or widget.widget_id }}</span>
