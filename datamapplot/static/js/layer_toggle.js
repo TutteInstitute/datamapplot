@@ -54,73 +54,22 @@ class LayerToggle {
     render() {
         this.container.innerHTML = '';
 
-        // Title
-        const title = document.createElement('div');
-        title.className = 'layer-toggle-title';
-        title.textContent = 'Map Layers';
-        this.container.appendChild(title);
-
-        // Layers list
-        const layersList = document.createElement('div');
-        layersList.className = 'layers-list';
-
-        this.options.layers.forEach(layer => {
-            const layerItem = document.createElement('div');
-            layerItem.className = 'layer-item';
-            layerItem.dataset.layerId = layer.id;
-
-            // Visibility toggle
-            const visibilityToggle = document.createElement('div');
-            visibilityToggle.className = 'layer-visibility-toggle';
-
-            const checkbox = document.createElement('input');
-            checkbox.type = 'checkbox';
-            checkbox.id = `layer-${layer.id}-visible${this.idSuffix}`;
-            checkbox.className = 'layer-checkbox';
-            checkbox.checked = layer.visible;
-
-            const checkboxLabel = document.createElement('label');
-            checkboxLabel.htmlFor = `layer-${layer.id}-visible${this.idSuffix}`;
-            checkboxLabel.className = 'layer-label';
-            checkboxLabel.textContent = layer.label;
-
-            visibilityToggle.appendChild(checkbox);
-            visibilityToggle.appendChild(checkboxLabel);
-            layerItem.appendChild(visibilityToggle);
-
-            // Opacity slider
-            if (this.options.showOpacity) {
-                const opacityControl = document.createElement('div');
-                opacityControl.className = 'layer-opacity-control';
-
-                const opacityLabel = document.createElement('span');
-                opacityLabel.className = 'opacity-label';
-                opacityLabel.textContent = 'Opacity:';
-
-                const opacitySlider = document.createElement('input');
-                opacitySlider.type = 'range';
-                opacitySlider.id = `layer-${layer.id}-opacity${this.idSuffix}`;
-                opacitySlider.className = 'layer-opacity-slider';
-                opacitySlider.min = '0';
-                opacitySlider.max = '100';
-                // Use square root to account for quadratic transform
-                opacitySlider.value = String(Math.sqrt(layer.opacity) * 100);
-
-                const opacityValue = document.createElement('span');
-                opacityValue.className = 'opacity-value';
-                opacityValue.id = `layer-${layer.id}-opacity-value${this.idSuffix}`;
-                opacityValue.textContent = `${Math.round(layer.opacity * 100)}%`;
-
-                opacityControl.appendChild(opacityLabel);
-                opacityControl.appendChild(opacitySlider);
-                opacityControl.appendChild(opacityValue);
-                layerItem.appendChild(opacityControl);
-            }
-
-            layersList.appendChild(layerItem);
-        });
-
-        this.container.appendChild(layersList);
+        const { idSuffix } = this;
+        const slider = ({ id, label, opacity }) => `
+            <input type="range" id="layer-${id}-opacity${idSuffix}" class="layer-opacity-slider"
+                min="0" max="100" title="Opacity of ${escapeHtml(label)}" value="${
+                    // Square root as setting it is quadratic
+                    Math.sqrt(opacity) * 100}">
+            <span id="layer-${id}-opacity-value${idSuffix}" class="dmp-muted opacity-value">${Math.round(opacity * 100)}%</span>`;
+        this.container.innerHTML = `
+            <div class="dmp-heading">Map Layers</div>
+            <div class="layers-list">${this.options.layers.map(layer => `
+                <div class="layer-item" data-layer-id="${layer.id}">
+                    <input type="checkbox" id="layer-${layer.id}-visible${idSuffix}" ${layer.visible ? 'checked' : ''}>
+                    <label for="layer-${layer.id}-visible${idSuffix}">${escapeHtml(layer.label)}</label>
+                    ${this.options.showOpacity ? slider(layer) : ''}
+                </div>`).join('')}
+            </div>`;
     }
 
     attachEventListeners() {

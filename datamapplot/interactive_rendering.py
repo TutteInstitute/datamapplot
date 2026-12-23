@@ -1126,8 +1126,8 @@ def render_html(
         ``control_radius``, ``hover_background``, ``divider``,
         ``accent_color`` (for selected and active controls),
         ``accent_text_color``, ``danger_color``, ``heading_weight``,
-        ``heading_font_size``, ``small_font_size`` and ``space`` (between the
-        parts of a widget). Each is also available to custom CSS as a CSS
+        ``heading_font_size``, ``small_font_size``, ``chart_font_size``
+        and ``space`` (between the parts of a widget). Each is also available to custom CSS as a CSS
         custom property, ``--dmp-`` followed by the setting with dashes (for
         example ``var(--dmp-accent-color)``).
 

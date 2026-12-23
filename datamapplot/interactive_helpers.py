@@ -1628,6 +1628,9 @@ def build_colormap_data(colormap_rawdata, colormap_metadata, base_colors):
             columns=[f"{metadata['field']}_{channel}" for channel in "rgba"],
         )
         mapping = colormap.get("colorMapping") or {}
+        if mapping:
+            # The selector shows the colors of the legend
+            colormap["swatchColors"] = list(mapping.values())
         legend_colors = {to_rgba(color) for color in mapping.values()}
         if len(legend_colors) < len(mapping) < 2**16:
             # Several categories share a color, so clicking on one of them in the
@@ -2387,6 +2390,7 @@ def get_widget_theme(style_config, font_family, widget_theme=None):
         "heading_weight": "600",
         "heading_font_size": "1.1em",
         "small_font_size": "0.8em",
+        "chart_font_size": "0.625em",
         "space": "8px",
     }
     if widget_theme:

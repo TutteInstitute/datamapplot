@@ -2,14 +2,17 @@
 
 import base64
 import gzip
+import inspect
 import json
 import re
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+import datamapplot
 from datamapplot import (
     ColormapSelectorWidget,
     HistogramWidget,
@@ -492,3 +495,46 @@ class TestWidgetSetup:
         assert html.index("legendContainer = container") < html.index(
             "new ColormapSelectorTool("
         )
+
+
+def widget_styles():
+    """The CSS of every widget and selection handler, by name."""
+    css_dir = Path(datamapplot.__file__).parent / "static" / "css"
+    for path in css_dir.glob("*.css"):
+        yield path.name, path.read_text(encoding="utf-8")
+    for module in (datamapplot.widgets, datamapplot.selection_handlers):
+        for name, cls in inspect.getmembers(module, inspect.isclass):
+            if cls.__module__ == module.__name__ and "css" in vars(cls):
+                yield name, inspect.getsource(vars(cls)["css"].fget)
+
+
+@pytest.mark.parametrize(
+    "name, css", [pytest.param(*style, id=style[0]) for style in widget_styles()]
+)
+def test_widget_styles_follow_the_theme(name, css):
+    """Colors and font sizes come from the theme, so that all widgets match."""
+    css = re.sub(r"/\*.*?\*/|url\(.*?\)", "", css, flags=re.DOTALL)
+    colors = re.findall(r":[^;{]*?(#[0-9a-fA-F]{3,8}\b(?!\s*[{.])|rgba?\([^)]*\))", css)
+    assert not colors, f"{name} has fixed colors: use a --dmp-* setting"
+    sizes = re.findall(r"font-size:\s*\d+(?:px|pt)", css)
+    assert not sizes, f"{name} has fixed font sizes: use a --dmp-* setting"
+
+
+def test_colormap_swatches_match_the_legend():
+    from datamapplot.interactive_helpers import build_colormap_data
+
+    fields = np.array(["a", "b", "c", "b"])
+    explicit = {"a": "#ff0000", "b": "#00ff00", "c": "#0000ff"}
+    colormaps, _ = build_colormap_data(
+        [fields, fields, np.arange(4.0)],
+        [
+            {"field": "x", "description": "x", "cmap": "tab10", "kind": "categorical"},
+            {"field": "y", "description": "y", "color_mapping": explicit},
+            {"field": "z", "description": "z", "cmap": "viridis"},
+        ],
+        ["#123456"],
+    )
+    _, automatic, given, continuous = colormaps
+    assert automatic["swatchColors"] == list(automatic["colorMapping"].values())
+    assert given["swatchColors"] == list(explicit.values())
+    assert "swatchColors" not in continuous

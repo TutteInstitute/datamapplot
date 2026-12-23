@@ -388,6 +388,9 @@ class SelectionWidget(WidgetBase):
         Additional HTML to render inside the container (after the title).
         Default is ``""``.
 
+    heading_html : str, optional
+        HTML to the right of the title, such as buttons. Default is ``""``.
+
     **kwargs
         Forwarded to :class:`WidgetBase`.
     """
@@ -402,6 +405,7 @@ class SelectionWidget(WidgetBase):
         max_height="80vh",
         container_css_class="container-box more-opaque stack-box",
         inner_html="",
+        heading_html="",
         **kwargs,
     ):
         super().__init__(
@@ -416,6 +420,7 @@ class SelectionWidget(WidgetBase):
         self.max_height = max_height
         self.container_css_class = container_css_class
         self.inner_html = inner_html
+        self.heading_html = heading_html
 
     @property
     def html(self):
@@ -433,7 +438,8 @@ class SelectionWidget(WidgetBase):
         title_html = ""
         if self.title:
             title_html = (
-                f'<div class="dmp-heading selection-widget-title">{self.title}</div>'
+                f'<div class="dmp-heading selection-widget-title"><span>{self.title}</span>'
+                f"{self.scope_ids(self.heading_html)}</div>"
             )
 
         return (
@@ -455,7 +461,9 @@ class SelectionWidget(WidgetBase):
         a suffix (except in the first). Apply this to any HTML, CSS or
         JavaScript that refers to those ids.
         """
-        ids = set(re.findall(r'\bid="([^"]+)"', self.inner_html))
+        ids = set(
+            re.findall(r'\bid="([^"]+)"', self.heading_html + self.inner_html)
+        )
         return _suffix_ids(text, ids, self.instance_suffix)
 
     @property
@@ -635,7 +643,7 @@ class SearchWidget(WidgetBase):
     Parameters
     ----------
     placeholder : str, optional
-        Placeholder text for search input. Default is "🔍".
+        Placeholder text for search input. Default is "Search".
 
     search_field : str or Field, optional
         The metadata column to search: "hover_text", or a column of
@@ -654,7 +662,7 @@ class SearchWidget(WidgetBase):
     @cfg.complete(unconfigurable={"self"})
     def __init__(
         self,
-        placeholder="🔍",
+        placeholder="Search",
         search_field="hover_text",
         show_filter_labels=True,
         **kwargs,
@@ -696,7 +704,7 @@ class SearchWidget(WidgetBase):
   </label>"""
         return f"""
 <div id="{self.get_container_id()}" class="container-box">
-  <input autocomplete="off" type="search" id="{self.search_item_id}" placeholder="{html.escape(self.placeholder)}" />{filter_labels}
+  <div class="dmp-search"><input autocomplete="off" type="search" id="{self.search_item_id}" placeholder="{html.escape(self.placeholder)}" /></div>{filter_labels}
 </div>
 """
 
@@ -914,16 +922,16 @@ class HistogramWidget(WidgetBase):
         Number of bins. Default is 20.
 
     histogram_bin_fill_color : str, optional
-        Fill color for bins. Default is "#6290C3".
+        Fill color for bins. By default from the widget theme.
 
     histogram_bin_selected_fill_color : str, optional
-        Fill color for selected bins. Default is "#2EBFA5".
+        Fill color for selected bins. By default from the widget theme.
 
     histogram_bin_unselected_fill_color : str, optional
-        Fill color for unselected bins. Default is "#9E9E9E".
+        Fill color for unselected bins. By default from the widget theme.
 
     histogram_bin_context_fill_color : str, optional
-        Fill color for context bins. Default is "#E6E6E6".
+        Fill color for context bins. By default from the widget theme.
 
     histogram_log_scale : bool, optional
         Use log scale for y-axis. Default is False.
@@ -955,10 +963,10 @@ class HistogramWidget(WidgetBase):
         histogram_height=70,
         histogram_title="",
         histogram_bin_count=20,
-        histogram_bin_fill_color="#6290C3",
-        histogram_bin_selected_fill_color="#2EBFA5",
-        histogram_bin_unselected_fill_color="#9E9E9E",
-        histogram_bin_context_fill_color="#E6E6E6",
+        histogram_bin_fill_color=None,
+        histogram_bin_selected_fill_color=None,
+        histogram_bin_unselected_fill_color=None,
+        histogram_bin_context_fill_color=None,
         histogram_log_scale=False,
         histogram_group_datetime_by=None,
         histogram_range=None,
@@ -1009,6 +1017,17 @@ class HistogramWidget(WidgetBase):
         """Generate JS to instantiate D3Histogram with data."""
         container_id = self.get_container_id()
         widget_id = self.widget_id
+        # What is not given comes from the widget theme
+        bin_colors = "".join(
+            f"            {option}: {json.dumps(color)},\n"
+            for option, color in [
+                ("binDefaultFillColor", self.histogram_bin_fill_color),
+                ("binSelectedFillColor", self.histogram_bin_selected_fill_color),
+                ("binUnselectedFillColor", self.histogram_bin_unselected_fill_color),
+                ("binContextFillColor", self.histogram_bin_context_fill_color),
+            ]
+            if color is not None
+        )
         return f"""
 (function() {{
     const container = document.querySelector('#{container_id}');
@@ -1044,11 +1063,7 @@ class HistogramWidget(WidgetBase):
             chartHeight: {self.histogram_height},
             title: {json.dumps(self.histogram_title)},
             binCount: {self.histogram_bin_count},
-            binDefaultFillColor: {json.dumps(self.histogram_bin_fill_color)},
-            binSelectedFillColor: {json.dumps(self.histogram_bin_selected_fill_color)},
-            binUnselectedFillColor: {json.dumps(self.histogram_bin_unselected_fill_color)},
-            binContextFillColor: {json.dumps(self.histogram_bin_context_fill_color)},
-            logScale: {str(self.histogram_log_scale).lower()},
+{bin_colors}            logScale: {str(self.histogram_log_scale).lower()},
             enableClickPersistence: {str(self.histogram_enable_click_persistence).lower()},
             chartSelectionCallback: chartSelectionCallback,
         }});

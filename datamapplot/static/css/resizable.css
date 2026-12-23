@@ -12,7 +12,7 @@
     color: inherit;
     line-height: 14px;
     text-align: right;
-    font-size: 12px;
+    font-size: var(--dmp-small-font-size);
     user-select: none;
     z-index: 2;
 }

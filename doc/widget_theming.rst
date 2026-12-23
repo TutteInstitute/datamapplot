@@ -205,6 +205,9 @@ mode:
    * - ``small_font_size``
      - ``0.8em``
      - Small text, such as labels and buttons
+   * - ``chart_font_size``
+     - ``0.625em``
+     - Axes of histograms
    * - ``space``
      - ``8px``
      - Step for the space between the parts of a widget

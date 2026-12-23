@@ -281,18 +281,22 @@ class DisplaySample(SelectionHandlerBase):
         self.other_triggers = other_triggers
 
         # Build inner HTML for the widget container
-        inner_html = (
-            '<button class="button resample-button" id="display-sample-resample">Resample</button>'
-            '<button class="button clear-selection-button" id="display-sample-clear"></button>'
-            '<div id="selection-display"></div>'
+        inner_html = '<div id="selection-display"></div>'
+        heading_html = (
+            '<span class="dmp-row">'
+            '<button class="dmp-button" id="display-sample-resample">Resample</button>'
+            '<button class="dmp-button icon" id="display-sample-clear"'
+            ' title="Clear the selection"></button></span>'
         )
         self._widgets = [
             SelectionWidget(
                 resizable=self.resizable,
                 widget_id="selection",
+                title="Selection Sample",
                 location=self.location,
                 order=self.order,
                 inner_html=inner_html,
+                heading_html=heading_html,
             )
         ]
 
@@ -306,6 +310,7 @@ const display = document.getElementById("selection-display");
 
 function populateList(selectedPoints) {{
     const list = document.createElement("ul");
+    list.className = "dmp-text";
     for (const text of handlerTools.texts(handlerTools.sample(selectedPoints, {self.n_samples}))) {{
         list.appendChild(document.createElement("li")).textContent = text;
     }}
@@ -325,6 +330,7 @@ document.getElementById("display-sample-resample").onclick = () => {{
     populateList(datamap.getSelectedIndices());
 }};
 
+document.getElementById("display-sample-clear").innerHTML = widgetIcons.close;
 document.getElementById("display-sample-clear").onclick = () => {{
     container.hideWidget();
     datamap.removeSelection(datamap.lassoSelectionItemId);
@@ -335,59 +341,23 @@ document.getElementById("display-sample-clear").onclick = () => {{
     @property
     def css(self):
         container_id = self._widgets[0].get_container_id()
-        if self.font_family:
-            font_family_str = f"font-family: {self.font_family};"
-        else:
-            font_family_str = ""
+        font = f"font-family: {self.font_family};" if self.font_family else ""
         return f"""
-    #{container_id} {{
-        {font_family_str}
-    }}
-    #selection-display {{
-        overflow-y: auto;
-        max-height: 80vh;
-        margin-top: 8px;
-    }}
-    #selection-display ul {{
-        margin: 0;
-        padding: 0;
-    }}
-    #selection-display li {{
-        list-style: none;
-        padding: 6px 0;
-        line-height: 1.2;
-    }}
-    #selection-display li + li {{
-        border-top: var(--dmp-divider);
-    }}
-    #{container_id} .button {{
-        border: var(--dmp-control-border);
-        border-radius: var(--dmp-control-radius);
-        background: transparent;
-        color: inherit;
-        padding: 4px 12px;
-        font-size: var(--dmp-small-font-size);
-        cursor: pointer;
-    }}
-    #{container_id} .button:hover {{
-        background: var(--dmp-hover-background);
-    }}
-    #{container_id} .clear-selection-button {{
-        position: absolute;
-        top: var(--dmp-panel-padding);
-        right: var(--dmp-panel-padding);
-        border: none;
-        padding: 0 6px;
-        color: var(--dmp-text-muted-color);
-    }}
-    #{container_id} .clear-selection-button:hover {{
-        color: var(--dmp-danger-color);
-    }}
-    #{container_id} .clear-selection-button:after {{
-        font-size: 18px;
-        content: "×";
-    }}
-        """
+#{container_id} {{
+    {font}
+}}
+#selection-display ul {{
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}}
+#selection-display li {{
+    padding: calc(var(--dmp-space) / 2) 0;
+}}
+#selection-display li + li {{
+    border-top: var(--dmp-divider);
+}}
+"""
 
     @property
     def html(self):
@@ -427,8 +397,9 @@ class WordCloud(SelectionHandlerBase):
         word cloud more visually interesting, at the cost of readability.
 
     color_scale : str, optional
-        The color scale to use for the word cloud. Default is "YlGnBu". The color scale can be any d3 color scale
-        name, with an optional "_r" suffix to reverse the color scale.
+        The color scale to use for the word cloud: any d3 color scale name, with an optional
+        "_r" suffix to reverse the color scale. By default, "YlGnBu" in the direction that makes
+        large words stand out, in light and dark mode.
 
     location : str, optional
         The location of the word cloud container on the page. Default is "bottom-right".
@@ -449,7 +420,7 @@ class WordCloud(SelectionHandlerBase):
         stop_words=None,
         n_rotations=0,
         use_idf=False,
-        color_scale="YlGnBu",
+        color_scale=None,
         location="bottom-right",
         order=50,
         cdn_url="unpkg.com",
@@ -473,7 +444,10 @@ class WordCloud(SelectionHandlerBase):
         self.stop_words = _word_list(stop_words)
         self.n_rotations = min(22, n_rotations)
         self.use_idf = str(use_idf).lower()
-        if color_scale.endswith("_r"):
+        if color_scale is None:
+            self.color_scale = None
+            self.color_scale_reversed = False
+        elif color_scale.endswith("_r"):
             self.color_scale = string.capwords(color_scale[:1]) + color_scale[1:-2]
             self.color_scale_reversed = True
         else:
@@ -492,6 +466,21 @@ class WordCloud(SelectionHandlerBase):
             )
         ]
 
+    def _color_scale_js(self):
+        """A function in JavaScript from the size of a word to its color."""
+        if self.color_scale is not None:
+            domain = "width / 10, 0" if self.color_scale_reversed else "0, width / 10"
+            return (
+                f"d3.scaleSequential(d3.interpolate{self.color_scale})"
+                f".domain([{domain}])"
+            )
+        # The larger, the more contrast with the panel, on which text is dark or light
+        return (
+            "(d3.lab(getComputedStyle(wordCloudItem).color).l > 50"
+            " ? size => d3.interpolateYlGnBu(0.6 - 0.5 * size / (width / 10))"
+            " : size => d3.interpolateYlGnBu(0.5 + 0.5 * size / (width / 10)))"
+        )
+
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
@@ -505,6 +494,7 @@ const wordCloudItem = document.getElementById("{container_id}");
 const wordCloudSvg = d3.select("#{container_id}").append("svg")
     .attr("width", {self.width})
     .attr("height", {self.height})
+    .attr("viewBox", "0 0 {self.width} {self.height}")
     .append("g")
     .attr("transform", "translate(" + {self.width} / 2 + "," + {self.height} / 2 + ")");
 
@@ -539,12 +529,15 @@ function generateWordCloud(words) {{
   const height = {self.height};
   const wordCloudFont = {json.dumps(self.font_family) if self.font_family else "getComputedStyle(document.body).fontFamily"};
 
-  const colorScale = d3.scaleSequential(d3.interpolate{self.color_scale}).domain([{"width / 10, 0" if self.color_scale_reversed else "0, width / 10"}]);
+  const colorScale = {self._color_scale_js()};
 
   // Configure a cloud layout
   const layout = d3.layout.cloud()
     .size([width, height])
-    .words(words.map(d => ({{text: d.text, size: d.size * width / 10}})))
+    .words(
+        words.map(d => ({{text: d.text, size: d.size * width / 10}}))
+            .filter(d => d.size >= 4)  // Smaller words are specks
+    )
     .padding(1)
     .rotate(() => _ROTATIONS[~~(Math.random() * {self.n_rotations})])
     .font(wordCloudFont)
@@ -606,11 +599,10 @@ const debouncedWordCloudCallback = debounce(wordCloudCallback, 100);
     def css(self):
         container_id = self._widgets[0].get_container_id()
         return f"""
-#{container_id} {{
-    position: relative;
-    width: {self.width}px;
-    height: {self.height}px;
-    z-index: 10;
+#{container_id} > svg {{
+    display: block;
+    max-width: 100%;
+    height: auto;
 }}
 """
 
@@ -684,16 +676,16 @@ class CohereSummary(SelectionHandlerBase):
         self.other_triggers = other_triggers
 
         inner_html = (
-            '<div id="api-key-container">'
-            '<label for="api-key">Cohere API Key: </label>'
-            '<input autocomplete="off" type="password" id="api-key" placeholder="Enter your API key here">'
-            "</div>"
-            '<div id="summary-container" class="container-box more-opaque"></div>'
+            '<div class="dmp-section dmp-field"><label for="api-key">API key</label>'
+            '<input autocomplete="off" type="password" id="api-key"'
+            ' placeholder="Enter your API key"></div>'
+            '<div id="summary-container" class="dmp-section dmp-text"></div>'
         )
         self._widgets = [
             SelectionWidget(
                 resizable=self.resizable,
                 widget_id="cohere-summary",
+                title="Cohere Summary",
                 location=self.location,
                 order=self.order,
                 width=self.width + 32,
@@ -770,28 +762,11 @@ const cohereSummaryCallback = handlerTools.withMetaData(async selectedPoints => 
 
     @property
     def css(self):
-        container_id = self._widgets[0].get_container_id()
-        return f"""
-#{container_id} {{
-    position: relative;
-    display: flex;
-    flex-direction: column;
-}}
-#summary-container {{
+        return """
+#summary-container {
     display: none;
-    width: {self.width - 24}px;
-    height: fit-content;
-    font-size: 16px;
-    font-weight: 400;
-    margin: 0px 16px 8px 16px;
-    z-index: 10;
-}}
-#api-key-container {{
-    align-self: end;
-    width: fit-content;
-    margin: 8px 16px 8px 16px;
-    z-index: 10;
-}}
+    white-space: pre-line;
+}
 """
 
 
@@ -1285,24 +1260,27 @@ class TagSelection(SelectionHandlerBase):
         self.other_triggers = other_triggers
 
         inner_html = (
-            "<span>"
-            '<button id="new-tag-button" class="button tag-button" disabled>Create New Tag</button>'
-            '<input id="tag-input" type="text" placeholder="Enter tag name" disabled>'
-            "</span>"
-            '<div id="tag-display">'
-            '<ul id="tag-list"></ul>'
+            '<div class="dmp-row">'
+            '<input id="tag-input" type="text" placeholder="Name of the tag" disabled>'
+            '<button id="new-tag-button" class="dmp-button" disabled>Create</button>'
             "</div>"
-            '<button id="save-tags" class="button tag-button enabled">Save tags</button>'
+            '<div id="tag-list" class="dmp-list"></div>'
+        )
+        heading_html = (
+            '<button id="save-tags" class="dmp-button" title="Download the tags">'
+            "Save</button>"
         )
         self._widgets = [
             SelectionWidget(
                 resizable=self.resizable,
                 widget_id="tag",
+                title="Tags",
                 location=self.location,
                 order=self.order,
                 width=self.width,
                 max_height=self.max_height,
                 inner_html=inner_html,
+                heading_html=heading_html,
             )
         ]
 
@@ -1365,21 +1343,21 @@ class TagSelection(SelectionHandlerBase):
     }}
 
     function addTag(name, points) {{
-        const item = document.createElement("li");
+        const item = document.createElement("div");
+        item.className = "dmp-row";
         item.innerHTML = `
-<div class="row">
-  <div class="tag-info"><div class="box"></div><span></span></div>
-  <button class="button tag-button add-to-tag-button">Add to tag</button>
-</div>`;
-        item.querySelector("span").textContent = name;
-        const box = item.querySelector(".box");
-        box.style.backgroundColor = tagColors[tags.size % tagColors.length];
-        box.addEventListener("click", () => toggleTagSelection(name));
-        const addButton = item.querySelector("button");
+<button class="dmp-swatch" title="Select the points with this tag"></button>
+<span class="dmp-grow"></span>
+<button class="dmp-button add-to-tag-button" title="Add the selected points to this tag">Add</button>`;
+        item.querySelector(".dmp-grow").textContent = name;
+        const swatch = item.querySelector(".dmp-swatch");
+        swatch.style.backgroundColor = tagColors[tags.size % tagColors.length];
+        swatch.addEventListener("click", () => toggleTagSelection(name));
+        const addButton = item.querySelector(".add-to-tag-button");
         addButton.addEventListener("click", () => {{
             const tag = tags.get(name);
             tag.points = tag.points.union(datamap.getSelectedIndices());
-            addButton.style.display = "none";
+            addButton.style.visibility = "hidden";
             if (selectedTags.has(name)) selectTags();
         }});
         tagList.appendChild(item);
@@ -1388,13 +1366,11 @@ class TagSelection(SelectionHandlerBase):
     }}
 
     function updateTags() {{
-        tagButton.classList.toggle("enabled", canTag);
         tagButton.disabled = !canTag;
         tagInput.disabled = !canTag;
         tags.forEach(({{ item, addButton }}, name) => {{
             item.style.opacity = selectedTags.size === 0 || selectedTags.has(name) ? 1 : 0.25;
-            addButton.classList.toggle("enabled", canTag);
-            addButton.style.display = canTag ? "block" : "none";
+            addButton.style.visibility = canTag ? "visible" : "hidden";
         }});
     }}
 
@@ -1411,69 +1387,11 @@ class TagSelection(SelectionHandlerBase):
 
     @property
     def css(self):
-        container_id = self._widgets[0].get_container_id()
-        return f"""
-#{container_id} {{
-    position: relative;
-    height: fit-content;
-    z-index: 10;
-}}
-#tag-display {{
-    overflow-y: auto;
-    margin: 8px;
-    max-height: {self.max_height};
-}}
-#{container_id} .tag-button {{
-    border: var(--dmp-control-border);
-    border-radius: var(--dmp-control-radius);
-    background: transparent;
-    color: inherit;
-    padding: 4px 10px;
-    margin: 4px 2px;
-    font-size: var(--dmp-small-font-size);
-    cursor: pointer;
-}}
-#{container_id} .tag-button:hover:enabled {{
-    background: var(--dmp-hover-background);
-}}
-#{container_id} .tag-button:disabled {{
-    opacity: 0.4;
-    cursor: not-allowed;
-}}
-#save-tags {{
-  float: right;
-}}
-#tag-list {{
-    list-style-type: none;
-    padding-left: 0;
-    width: 75%;
-}}
-#{container_id} .row {{
-    display : flex;
-    align-items : center;
-    width: 100%;
-    justify-content: space-between;
-}}
-#{container_id} .box {{
-    height:10px;
-    width:10px;
-    border-radius:2px;
-    margin-right:5px;
-    padding:0px 0 1px 0;
-    text-align:center;
-    color: white;
-    font-size: 14px;
-}}
-#{container_id} .tag-info {{
-  display: flex;
-  align-items: center;
-}}
-#{container_id} .add-to-tag-button {{
-  float: right;
-  padding: 1px 6px;
-  margin: 0px 16px;
-}}
-    """
+        return """
+#tag-list {
+    margin-top: calc(var(--dmp-space) / 2);
+}
+"""
 
 
 class DataTable(SelectionHandlerBase):
@@ -1563,30 +1481,23 @@ class DataTable(SelectionHandlerBase):
         self.other_triggers = other_triggers
 
         # Build inner HTML with conditional download buttons
-        controls_html = '<div class="table-controls">'
-        if "csv" in self.download_formats:
-            controls_html += (
-                '<button class="table-button" data-format="csv">Download CSV</button>'
-            )
-        if "json" in self.download_formats:
-            controls_html += (
-                '<button class="table-button" data-format="json">Download JSON</button>'
-            )
-        controls_html += "</div>"
-
-        inner_html = (
-            f"{controls_html}"
-            f'<div class="table-wrapper">'
-            f'<table id="selection-table" class="display compact stripe"></table>'
-            f"</div>"
+        buttons = "".join(
+            f'<button class="dmp-button" data-format="{file_format}"'
+            f' title="Download as {file_format.upper()}">{file_format.upper()}</button>'
+            for file_format in self.download_formats
         )
+        heading_html = f'<span class="dmp-row">{buttons}</span>'
+        inner_html = '<table id="selection-table" class="compact"></table>'
         self._widgets = [
             SelectionWidget(
                 resizable=self.resizable,
                 widget_id="data-table",
+                title="Selected Points",
+                width=self.width,
                 location=self.location,
                 order=self.order,
                 inner_html=inner_html,
+                heading_html=heading_html,
             )
         ]
 
@@ -1599,6 +1510,9 @@ class DataTable(SelectionHandlerBase):
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
+        page_sizes = ", ".join(
+            str(n) for n in sorted({10, 25, 50, 100, self.max_rows_per_page})
+        )
         return f"""
 // DataTable selection handler using DataTables library
 const _dtContainer = document.getElementById("{container_id}");
@@ -1676,7 +1590,8 @@ const dataTableCallback = handlerTools.withMetaData(selectedPoints => {{
         data: tableContents.rows,
         columns: tableContents.columns.map(name => ({{ title: escapeHtml(name) }})),
         pageLength: {self.max_rows_per_page},
-        lengthMenu: [[10, 25, 50, 100, -1], [10, 25, 50, 100, \"All\"]],
+        lengthMenu: [[{page_sizes}, -1], [{page_sizes}, "All"]],
+        language: {{ search: "", searchPlaceholder: "Search" }},
         ordering: {str(self.sortable).lower()},
         searching: true,
         info: true,
@@ -1707,86 +1622,83 @@ const dataTableCallback = handlerTools.withMetaData(selectedPoints => {{
     @property
     def css(self):
         container_id = self._widgets[0].get_container_id()
+        wrapper = f"#{container_id} .dataTables_wrapper"
         return f"""
-#{container_id} {{
-    width: 100%;
-    max-width: 100%;
-    box-sizing: border-box;
-    overflow: hidden;
+.stack #{container_id} {{
+    max-width: 95vw;
 }}
-
-.table-controls {{
-    display: flex;
-    gap: 8px;
-    margin-bottom: 12px;
-    flex-wrap: wrap;
-}}
-
-.table-button {{
-    padding: 4px 12px;
-    border: var(--dmp-control-border);
-    border-radius: var(--dmp-control-radius);
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
+/* In place of the look that DataTables' own stylesheet gives */
+{wrapper},
+{wrapper} table.dataTable {{
     font-size: var(--dmp-small-font-size);
+    line-height: 1.4;
 }}
-
-.table-button:hover {{
+{wrapper} table.dataTable {{
+    font-size: 1em;
+}}
+{wrapper} .dataTables_length,
+{wrapper} .dataTables_filter,
+{wrapper} .dataTables_info,
+{wrapper} .dataTables_paginate {{
+    padding: 0;
+    color: var(--dmp-text-muted-color);
+}}
+{wrapper} .dataTables_length,
+{wrapper} .dataTables_filter {{
+    margin: 0 0 var(--dmp-space);
+}}
+{wrapper} .dataTables_info,
+{wrapper} .dataTables_paginate {{
+    margin: var(--dmp-space) 0 0;
+}}
+{wrapper} .dataTables_length select,
+{wrapper} .dataTables_filter input {{
+    margin: 0;
+    padding: 4px;
+    border: var(--dmp-input-border);
+    border-radius: var(--dmp-control-radius);
+    background: var(--dmp-input-background);
+    color: var(--dmp-text-color);
+    font-size: 1em;
+}}
+{wrapper} table.dataTable thead th {{
+    border-bottom: var(--dmp-divider);
+    color: var(--dmp-text-muted-color);
+    font-weight: normal;
+    text-align: left;
+}}
+{wrapper} table.dataTable tbody tr {{
+    background: transparent;
+}}
+{wrapper} table.dataTable tbody tr:hover {{
     background: var(--dmp-hover-background);
 }}
-
-.table-wrapper {{
-    width: 100%;
-    overflow-x: auto;
+{wrapper} table.dataTable tbody td {{
+    vertical-align: top;
 }}
-
-/* DataTables overrides for better integration */
-#selection-table {{
-    font-size: 12px;
-    width: 100% !important;
+{wrapper}.no-footer .dataTables_scrollBody {{
+    border-bottom: var(--dmp-divider);
 }}
-
-.dataTables_wrapper {{
-    width: 100%;
-    overflow-x: auto;
+{wrapper} .dataTables_paginate .paginate_button {{
+    min-width: 0;
+    margin: 0;
+    padding: calc(var(--dmp-space) / 4) calc(var(--dmp-space) / 2);
+    border: 1px solid transparent;
+    border-radius: var(--dmp-control-radius);
 }}
-
-.dataTables_wrapper .dataTables_length,
-.dataTables_wrapper .dataTables_filter,
-.dataTables_wrapper .dataTables_info,
-.dataTables_wrapper .dataTables_paginate {{
-    font-size: 12px;
-    margin-top: 8px;
-    color: inherit;
-}}
-
-/* DataTables' own stylesheet assumes dark text on white. */
-#{container_id} .dataTables_wrapper .dataTables_paginate .paginate_button,
-#{container_id} .dataTables_wrapper .dataTables_paginate .paginate_button.disabled {{
+{wrapper} .dataTables_paginate .paginate_button,
+{wrapper} .dataTables_paginate .paginate_button.disabled {{
     color: inherit !important;
 }}
-#{container_id} table.dataTable thead th,
-#{container_id} table.dataTable tbody td {{
-    border-color: var(--dmp-hover-background);
+{wrapper} .dataTables_paginate .paginate_button.current,
+{wrapper} .dataTables_paginate .paginate_button.current:hover {{
+    border: var(--dmp-control-border);
+    background: transparent;
+    color: var(--dmp-text-color) !important;
 }}
-
-/* Responsive adjustments for different drawer locations */
-.drawer-bottom #{container_id} {{
-    max-height: 300px;
-    height: auto;
-}}
-
-.drawer-right #{container_id},
-.drawer-left #{container_id} {{
-    min-width: 400px;
-}}
-
-/* Stack containers */
-.stack #{container_id} {{
-    width: {self.width}px;
-    min-width: 350px;
-    max-width: 95vw;
+{wrapper} .dataTables_paginate .paginate_button:hover:not(.disabled, .current) {{
+    border-color: transparent;
+    background: var(--dmp-hover-background);
 }}
 """
 
@@ -1864,18 +1776,18 @@ class ExportSelection(SelectionHandlerBase):
         format_selector_html = ""
         if self.show_format_selector:
             format_selector_html = (
-                f'<select id="export-format" class="export-select">'
+                f'<select id="export-format" class="dmp-grow">'
                 f'<option value="json">JSON</option>'
                 f'<option value="csv">CSV</option>'
                 f'<option value="tsv">TSV</option>'
                 f"</select>"
             )
         inner_html = (
-            f'<div class="export-controls">'
+            '<div class="dmp-row">'
             f"{format_selector_html}"
-            f'<button id="export-button" class="export-button" disabled>Export</button>'
-            f"</div>"
-            f'<div id="export-info" class="export-info">No selection</div>'
+            '<button id="export-button" class="dmp-button primary" disabled>Export</button>'
+            '<span id="export-info" class="dmp-muted">No selection</span>'
+            "</div>"
         )
         self._widgets = [
             SelectionWidget(
@@ -1884,7 +1796,6 @@ class ExportSelection(SelectionHandlerBase):
                 title="Export Selection",
                 location=self.location,
                 order=self.order,
-                width=200,
                 inner_html=inner_html,
             )
         ]
@@ -1924,51 +1835,6 @@ function exportCallback(selectedPoints) {{
 }}
 
 {_add_handler("exportCallback", self.other_triggers)}"""
-
-    @property
-    def css(self):
-        container_id = self._widgets[0].get_container_id()
-        return f"""
-#{container_id} {{
-    min-width: 200px;
-}}
-
-.export-controls {{
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    margin-bottom: 8px;
-}}
-
-.export-select {{
-    font-size: var(--dmp-small-font-size);
-}}
-
-.export-button {{
-    padding: 4px 16px;
-    border: 1px solid var(--dmp-accent-color);
-    border-radius: var(--dmp-control-radius);
-    background-color: var(--dmp-accent-color);
-    color: var(--dmp-accent-text-color);
-    cursor: pointer;
-    font-size: var(--dmp-small-font-size);
-}}
-
-.export-button:hover:not(:disabled) {{
-    filter: brightness(1.1);
-}}
-
-.export-button:disabled {{
-    opacity: 0.4;
-    cursor: not-allowed;
-}}
-
-.export-info {{
-    font-size: var(--dmp-small-font-size);
-    color: var(--dmp-text-muted-color);
-    font-style: italic;
-}}
-"""
 
     @property
     def html(self):
@@ -2292,21 +2158,21 @@ class Histogram(SelectionHandlerBase):
         self.other_triggers = other_triggers
 
         inner_html = (
-            '<div class="histogram-title">Distribution</div>'
-            '<div class="histogram-controls">'
-            '<select id="histogram-field-select" class="histogram-select">'
-            '<option value="">&#x2795; Add field...</option>'
+            '<div class="dmp-row">'
+            '<select id="histogram-field-select" class="dmp-grow">'
+            '<option value="">Add a field…</option>'
             "</select>"
-            '<select id="histogram-mode-select" class="histogram-mode-select"></select>'
+            '<select id="histogram-mode-select" title="Kind of chart"></select>'
             "</div>"
             '<div id="histogram-chips" class="histogram-chips"></div>'
-            '<div id="histogram-warning" class="histogram-warning" style="display:none"></div>'
-            '<div id="histogram-svg-wrapper" class="histogram-svg-wrapper" style="height:0px;overflow:hidden"></div>'
+            '<div id="histogram-warning" class="dmp-empty" style="display:none"></div>'
+            '<div id="histogram-svg-wrapper"></div>'
         )
         self._widgets = [
             SelectionWidget(
                 resizable=self.resizable,
                 widget_id="histogram",
+                title="Distribution",
                 location=self.location,
                 order=self.order,
                 width=self.width,
@@ -2384,9 +2250,9 @@ function calculateSvgHeight(mode, numFields) {{
     }}
 }}
 
-// Update SVG wrapper height with animation
+// Update the height of the chart; without one, nothing is shown
 function updateSvgHeight(height) {{
-    svgWrapper.style.height = height + "px";
+    svgWrapper.style.display = height > 0 ? "block" : "none";
     histogramSvg.attr("height", height)
         .attr("viewBox", `0 0 {self.width} ${{height}}`);
 }}
@@ -2449,23 +2315,17 @@ function renderChips() {{
     
     selectedFields.forEach(field => {{
         const chip = document.createElement("div");
-        chip.className = "histogram-chip";
-        chip.style.backgroundColor = getFieldColor(field);
-        chip.style.color = "#fff";
-        
-        const label = document.createElement("span");
-        label.textContent = field;
-        chip.appendChild(label);
-        
-        const removeBtn = document.createElement("button");
-        removeBtn.className = "chip-remove";
-        removeBtn.innerHTML = "×";
+        chip.className = "dmp-row";
+        chip.innerHTML = `
+            <span class="dmp-swatch"></span><span></span>
+            <button class="dmp-button icon danger" title="Remove">${{widgetIcons.close}}</button>`;
+        chip.children[0].style.backgroundColor = getFieldColor(field);
+        chip.children[1].textContent = field;
+        const removeBtn = chip.children[2];
         removeBtn.onclick = (e) => {{
             e.stopPropagation();
             removeField(field);
         }};
-        chip.appendChild(removeBtn);
-        
         chipContainer.appendChild(chip);
     }});
 }}
@@ -2787,13 +2647,11 @@ function renderOverlaidNumeric(g, fieldsData) {{
     g.append("g")
         .attr("transform", `translate(0,${{chartHeight}})`)
         .call(d3.axisBottom(x).ticks(5))
-        .selectAll("text")
-        .style("font-size", "10px");
+        .selectAll("text");
     
     g.append("g")
         .call(d3.axisLeft(y).ticks(5))
-        .selectAll("text")
-        .style("font-size", "10px");
+        .selectAll("text");
     
     // Y-axis label
     g.append("text")
@@ -2801,7 +2659,6 @@ function renderOverlaidNumeric(g, fieldsData) {{
         .attr("x", -chartHeight / 2)
         .attr("y", -35)
         .attr("text-anchor", "middle")
-        .style("font-size", "11px")
         .text("Count");
 }}
 
@@ -2878,13 +2735,11 @@ function renderSingleNumericHistogram(g, field, values, height) {{
     g.append("g")
         .attr("transform", `translate(0,${{height}})`)
         .call(d3.axisBottom(x).ticks(3))
-        .selectAll("text")
-        .style("font-size", "9px");
+        .selectAll("text");
     
     g.append("g")
         .call(d3.axisLeft(y).ticks(3))
-        .selectAll("text")
-        .style("font-size", "9px");
+        .selectAll("text");
     
     renderFieldLabel(g, field, chartWidth, getFieldColor(field));
 }}
@@ -2929,13 +2784,11 @@ function renderSingleCategoricalChart(g, field, values, height, width = chartWid
         .call(d3.axisBottom(x))
         .selectAll("text")
         .attr("transform", "rotate(-45)")
-        .style("text-anchor", "end")
-        .style("font-size", "8px");
+        .style("text-anchor", "end");
     
     g.append("g")
         .call(d3.axisLeft(y).ticks(3))
-        .selectAll("text")
-        .style("font-size", "9px");
+        .selectAll("text");
     
     renderFieldLabel(g, field, width, getFieldColor(field));
 }}
@@ -2945,7 +2798,6 @@ function renderFieldLabel(g, text, width, color) {{
         .attr("x", width / 2)
         .attr("y", -5)
         .attr("text-anchor", "middle")
-        .style("font-size", "10px")
         .style("font-weight", "bold")
         .style("fill", color)
         .text(text);
@@ -3008,13 +2860,11 @@ function renderNormalized(selectedPoints) {{
     g.append("g")
         .attr("transform", `translate(0,${{chartHeight}})`)
         .call(d3.axisBottom(d3.scaleLinear().domain([0, 1]).range([0, chartWidth])).ticks(5))
-        .selectAll("text")
-        .style("font-size", "10px");
+        .selectAll("text");
     
     g.append("g")
         .call(d3.axisLeft(y).ticks(5).tickFormat(d => `${{(d * 100).toFixed(0)}}%`))
-        .selectAll("text")
-        .style("font-size", "10px");
+        .selectAll("text");
     
     // Labels
     g.append("text")
@@ -3022,7 +2872,6 @@ function renderNormalized(selectedPoints) {{
         .attr("x", -chartHeight / 2)
         .attr("y", -35)
         .attr("text-anchor", "middle")
-        .style("font-size", "11px")
         .text("Normalized (%)");
 }}
 
@@ -3092,13 +2941,11 @@ function renderGroupedBarsInternal(g, fieldsData) {{
         .call(d3.axisBottom(x0))
         .selectAll("text")
         .attr("transform", "rotate(-45)")
-        .style("text-anchor", "end")
-        .style("font-size", "9px");
+        .style("text-anchor", "end");
     
     g.append("g")
         .call(d3.axisLeft(y).ticks(5))
-        .selectAll("text")
-        .style("font-size", "10px");
+        .selectAll("text");
     
     // Y-axis label
     g.append("text")
@@ -3106,7 +2953,6 @@ function renderGroupedBarsInternal(g, fieldsData) {{
         .attr("x", -chartHeight / 2)
         .attr("y", -35)
         .attr("text-anchor", "middle")
-        .style("font-size", "11px")
         .text("Count");
 }}
 
@@ -3135,106 +2981,30 @@ datamap.metaDataLoaded.then(initializeFields);
 
     @property
     def css(self):
-        container_id = self._widgets[0].get_container_id()
-        return f"""
-#{container_id} {{
-    width: {self.width}px;
-    overflow: visible;
-}}
-
-.histogram-title {{
-    font-weight: var(--dmp-heading-weight);
-    font-size: 1.1em;
-    margin-bottom: 8px;
-    padding-bottom: 8px;
-    border-bottom: var(--dmp-divider);
-}}
-
-.histogram-controls {{
-    display: flex;
-    gap: 8px;
-    margin-bottom: 8px;
+        return """
+.histogram-chips {
     flex-wrap: wrap;
-}}
-
-.histogram-select {{
-    flex: 1;
-    min-width: 120px;
-    font-size: var(--dmp-small-font-size);
-}}
-
-.histogram-mode-select {{
-    flex: 0 0 auto;
-    min-width: 130px;
-    font-size: var(--dmp-small-font-size);
-}}
-
-.histogram-chips {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 10px;
-}}
-
-.histogram-chip {{
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    border-radius: 12px;
-    font-size: 11px;
-    font-weight: 500;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-}}
-
-.histogram-chip span {{
-    color: inherit;
-}}
-
-.chip-remove {{
-    background: none;
-    border: none;
-    color: inherit;
-    font-size: 16px;
-    font-weight: bold;
-    cursor: pointer;
-    padding: 0;
-    margin: 0;
-    line-height: 1;
-    opacity: 0.8;
-}}
-
-.chip-remove:hover {{
-    opacity: 1;
-    transform: scale(1.2);
-}}
-
-.histogram-warning {{
-    padding-left: 8px;
-    border-left: 3px solid currentColor;
-    font-size: var(--dmp-small-font-size);
-    margin-bottom: 8px;
-    color: var(--dmp-text-muted-color);
-}}
-
-.histogram-svg-wrapper {{
-    transition: height 0.3s ease-in-out;
-    overflow: hidden;
-}}
-
-.histogram-svg {{
+    gap: 0 var(--dmp-space);
+    margin: calc(var(--dmp-space) / 2) 0;
+}
+.histogram-svg {
     display: block;
     max-width: 100%;
-}}
-
-.histogram-svg .bar-global {{
+    height: auto;
+    font-size: var(--dmp-chart-font-size);
+}
+.histogram-svg g,
+.histogram-svg text {
+    font-family: inherit;
+    font-size: inherit;
+}
+.histogram-svg text {
+    fill: currentColor;
+}
+.histogram-svg .bar-global {
     fill: var(--dmp-text-muted-color);
     opacity: 0.4;
-}}
-
-.histogram-svg text {{
-    fill: currentColor;
-}}
+}
 """
 
     @property

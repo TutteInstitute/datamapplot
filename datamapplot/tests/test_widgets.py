@@ -113,7 +113,7 @@ class TestSearchWidget:
         """Test basic search widget creation."""
         widget = SearchWidget()
         assert widget.widget_id == "search"
-        assert widget.placeholder == "🔍"
+        assert widget.placeholder == "Search"
 
     def test_search_widget_custom_placeholder(self):
         """Test search widget with custom placeholder."""
@@ -665,10 +665,10 @@ class TestWidgetHtmlRendering:
             widgets=widgets,
         )
 
-        # Left drawer handle should have right-pointing arrow (▶)
-        # Right drawer handle should have left-pointing arrow (◀)
-        assert "▶" in html_content  # Left drawer arrow
-        assert "◀" in html_content  # Right drawer arrow
+        # They point into the page
+        for side, chevron in [("left", "dmp-chevron"), ("right", "dmp-chevron left")]:
+            handle = html_content.split(f'<div class="drawer-handle {side}">')[1]
+            assert f'<span class="{chevron}"></span>' in handle.split("</div>")[0]
 
     @pytest.mark.parametrize("darkmode, color", [(True, "#ffffff"), (False, "#000000")])
     def test_title_widget_colors_follow_plot(

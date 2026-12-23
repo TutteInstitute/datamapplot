@@ -8,6 +8,8 @@
    .dmp-list      rows; .dmp-row > .dmp-grow takes the space that is left
    .dmp-table     names on the left, columns of numbers on the right
    .dmp-button    also .primary, .danger, .icon, and .active in .dmp-segments
+   .dmp-search    text input with a magnifier
+   .dmp-chevron   points to the right, or .left, .up, .down
    .dmp-text      running text
    .dmp-empty     says that there is nothing to show
    .dmp-scroll    scrolls when its contents do not fit */
@@ -70,9 +72,15 @@
 
 /* Inside a row, the sizes above are already applied */
 .dmp-row > input,
+.dmp-row > select,
 .dmp-row > .dmp-button,
 .dmp-row > .dmp-label {
+    margin: 0;
     font-size: inherit;
+}
+
+.dmp-heading .dmp-row {
+    gap: calc(var(--dmp-space) / 2);
 }
 
 .dmp-grow {
@@ -100,6 +108,13 @@
     flex-shrink: 0;
     width: 12px;
     height: 12px;
+    padding: 0;
+    border: none;
+    border-radius: 2px;
+}
+
+button.dmp-swatch {
+    cursor: pointer;
 }
 
 .dmp-muted {
@@ -154,6 +169,7 @@
 }
 
 /* Small text whatever the size of the heading */
+.dmp-heading > .dmp-row,
 .dmp-heading > .dmp-button {
     font-size: calc(var(--dmp-small-font-size) / 1.1);
     font-weight: normal;
@@ -228,4 +244,47 @@
     overflow-y: auto;
     scrollbar-color: var(--dmp-hover-background) transparent;
     scrollbar-width: thin;
+}
+
+/* Icons drawn in the colour of the text */
+.dmp-chevron,
+.dmp-search::before {
+    display: inline-block;
+    background: currentColor;
+    -webkit-mask: var(--dmp-icon) center / contain no-repeat;
+    mask: var(--dmp-icon) center / contain no-repeat;
+}
+
+.dmp-chevron {
+    --dmp-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3l5 5-5 5'/%3E%3C/svg%3E");
+    width: 1em;
+    height: 1em;
+}
+
+/* Not with transform, which is for the state of what the chevron is in */
+.dmp-chevron.down { rotate: 90deg; }
+.dmp-chevron.left { rotate: 180deg; }
+.dmp-chevron.up { rotate: 270deg; }
+
+.dmp-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.dmp-search::before {
+    --dmp-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='M10.5 10.5L14 14'/%3E%3C/svg%3E");
+    content: "";
+    position: absolute;
+    left: 8px;
+    width: 1em;
+    height: 1em;
+    color: var(--dmp-text-muted-color);
+    pointer-events: none;
+}
+
+.dmp-search > input {
+    flex: 1;
+    min-width: 0;
+    padding-left: 1.9em;
 }
