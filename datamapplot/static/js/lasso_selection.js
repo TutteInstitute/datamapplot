@@ -11,7 +11,8 @@ class LassoSelectionTool {
         datamap,
     ) {
         this.datamap = datamap;
-        this.selectionCallbacks = [];
+        // Including the handlers added before the points were loaded
+        this.selectionCallbacks = datamap._pendingLassoHandlers.splice(0);
         this.itemId = datamap.lassoSelectionItemId;
 
         this.selectionMode = false;
@@ -130,6 +131,19 @@ class LassoSelectionTool {
         } else {
             this.datamap.addSelection(selectedPoints, this.itemId);
         }
+        this.runSelectionCallbacks();
+    }
+
+    /**
+     * Calls the selection handlers with the points of the lasso selection. This
+     * takes the selection mode into account, so it can differ from the points
+     * inside the last lasso.
+     */
+    runSelectionCallbacks() {
+        const { dataSelectionManager } = this.datamap;
+        const selectedPoints = dataSelectionManager.hasItem(this.itemId)
+            ? Array.from(this.datamap.getSelectedIndices())
+            : [];
         for (const callback of this.selectionCallbacks) {
             callback(selectedPoints);
         }

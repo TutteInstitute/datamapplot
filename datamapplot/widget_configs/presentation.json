@@ -1,6 +1,10 @@
 {
     "_description": "Presentation layout - clean design for demos with minimal UI",
     "title": {
+        "custom_params": {
+            "title": "Interactive Data Map",
+            "sub_title": "Created with datamapplot"
+        },
         "location": "top-left",
         "order": 0,
         "visible": true

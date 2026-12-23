@@ -4,8 +4,8 @@ class Colorbar {
         this.options = {
             width: options.width || 40,
             height: options.height || 300,
-            min: options.min || 0,
-            max: options.max || 100,
+            min: options.min ?? 0,
+            max: options.max ?? 100,
             numTicks: options.numTicks || 5,
             colormap: options.colormap || ['blue', 'red'],
             label: options.label || '',
@@ -204,7 +204,7 @@ function convertRGBtoObj(colorString) {
     let color = colorString.replace(/^rgba?\(|\s+|\)$/g, '').split(',');
 
     for (let i in rgbKeys)
-        rgbObj[rgbKeys[i]] = parseInt(color[i]) || 1;
+        rgbObj[rgbKeys[i]] = parseInt(color[i]) || 0;
 
     return rgbObj;
 }
@@ -215,6 +215,8 @@ class ColorLegend {
         this.options = {
             width: options.width || 400,
             colormap: options.colormap || { "High": "blue", "Low": "red" },
+            // Codes in the color data are positions in this list, if given
+            categories: options.categories || null,
             label: options.label || ''
         };
         this.datamap = datamap;
@@ -229,6 +231,7 @@ class ColorLegend {
         for (const [label, color] of Object.entries(this.options.colormap)) {
             const legendItem = document.createElement('div');
             legendItem.className = 'legend-item';
+            legendItem.dataset.label = label;
 
             const colorBox = document.createElement('div');
             colorBox.className = 'color-swatch-box';
@@ -245,56 +248,60 @@ class ColorLegend {
             this.legendItems.push(legendItem);
         }
         this.container.addEventListener('click', (event) => {
-            const selection = event.srcElement.style.backgroundColor;
-            if (selection) {
-                if (this.selectedItems.has(selection)) {
-                    this.selectedItems.delete(selection);
-                    // event.srcElement.innerHTML = "";
-                } else {
-                    this.selectedItems.add(selection);
-                    // event.srcElement.innerHTML = "●";
-                }
-                const selectedIndices = [];
-                this.selectedItems.forEach((color) => {
-                    const selectedColor = convertRGBtoObj(color);
-                    for (let i = 0; i < this.colorData[`${this.colorField}_r`].length; i++) {
-                        ;
-                        if (Math.abs(this.colorData[`${this.colorField}_r`][i] - selectedColor.r) <= 1 &&
-                            Math.abs(this.colorData[`${this.colorField}_g`][i] - selectedColor.g) <= 1 &&
-                            Math.abs(this.colorData[`${this.colorField}_b`][i] - selectedColor.b) <= 1) {
-                            selectedIndices.push(i);
-                        }
-                    }
-                });
-                if (this.selectedItems.size > 0) {
-                    this.datamap.addSelection(selectedIndices, "legend");
-                    this.legendItems.forEach((item) => {
-                        if (this.selectedItems.has(item.children[0].style.backgroundColor)) {
-                            item.style.opacity = 1;
-                        } else {
-                            item.style.opacity = 0.25;
-                        }
-                    });
-                } else {
-                    this.datamap.removeSelection("legend");
-                    this.legendItems.forEach((item) => {
-                        item.style.opacity = 1;
-                    });
-                }
+            const swatch = event.target.closest('.color-swatch-box');
+            if (!swatch) return;
+            const { label } = swatch.parentElement.dataset;
+            if (!this.selectedItems.delete(label)) {
+                this.selectedItems.add(label);
             }
+            if (this.selectedItems.size > 0) {
+                const selectedIndices = [];
+                this.selectedItems.forEach((item) => {
+                    for (const i of this.getIndices(item)) selectedIndices.push(i);
+                });
+                this.datamap.addSelection(selectedIndices, "legend", { mode: 'replace' });
+            } else {
+                this.datamap.removeSelection("legend");
+            }
+            this.legendItems.forEach((item) => {
+                const isActive = this.selectedItems.size === 0 || this.selectedItems.has(item.dataset.label);
+                item.style.opacity = isActive ? 1 : 0.25;
+            });
         });
+    }
+
+    /** The points of a category. */
+    getIndices(label) {
+        const indices = [];
+        const codes = this.colorData[`${this.colorField}_category`];
+        if (codes && this.options.categories) {
+            const code = this.options.categories.indexOf(label);
+            codes.forEach((c, i) => { if (c === code) indices.push(i); });
+            return indices;
+        }
+        // Without codes, each category has a color of its own
+        const swatch = this.legendItems.find(item => item.dataset.label === label).children[0];
+        const color = convertRGBtoObj(swatch.style.backgroundColor);
+        const [r, g, b] = ['r', 'g', 'b'].map(c => this.colorData[`${this.colorField}_${c}`]);
+        for (let i = 0; i < r.length; i++) {
+            if (Math.abs(r[i] - color.r) <= 1 && Math.abs(g[i] - color.g) <= 1 && Math.abs(b[i] - color.b) <= 1) {
+                indices.push(i);
+            }
+        }
+        return indices;
     }
 }
 
 class ColormapSelectorTool {
 
-    constructor(colorMaps, colorMapContainer, colorData, legendContainer, datamap, nColors = 5) {
+    constructor(colorMaps, colorMapContainer, colorData, legendContainer, datamap, nColors = 5, idSuffix = '') {
         this.colorMaps = colorMaps;
         this.colorMapContainer = colorMapContainer;
         this.colorData = colorData;
         this.datamap = datamap;
         this.nColors = nColors;
-        this.legendContainer = legendContainer;
+        // Without a legend widget, the legends are not shown anywhere
+        this.legendContainer = legendContainer || document.createElement('div');
 
         for (const colorMap of this.colorMaps) {
             if (Object.hasOwn(colorMap, "nColors")) {
@@ -324,12 +331,12 @@ class ColormapSelectorTool {
         colorMapSelected.className = "color-map-selected";
         this.selectedColorSwatch = document.createElement("span");
         this.selectedColorSwatch.className = "color-swatch";
-        this.selectedColorSwatch.id = "selectedColorSwatch";
+        this.selectedColorSwatch.id = `selectedColorSwatch${idSuffix}`;
         colorMapSelected.appendChild(this.selectedColorSwatch);
 
         this.selectedColorMapText = document.createElement("span");
         this.selectedColorMapText.className = "color-map-text";
-        this.selectedColorMapText.id = "selectedColorMapText";
+        this.selectedColorMapText.id = `selectedColorMapText${idSuffix}`;
         colorMapSelected.appendChild(this.selectedColorMapText);
 
         const downArrow = document.createElement("span");
@@ -340,7 +347,7 @@ class ColormapSelectorTool {
 
         this.colorMapOptions = document.createElement("div");
         this.colorMapOptions.className = "color-map-options";
-        this.colorMapOptions.id = "colorMapOptions";
+        this.colorMapOptions.id = `colorMapOptions${idSuffix}`;
         this.colorMapOptions.style.display = 'none';
         this.colorMapOptions.style.width = `${maxWidth}px`;
 
@@ -369,7 +376,7 @@ class ColormapSelectorTool {
 
         // Measure each option
         for (const colorMap of this.colorMaps) {
-            this.measureDiv.innerHTML = `${this.createColorSwatch(colorMap.colors)} <span class="color-map-text">${colorMap.description}</span>`;
+            this.measureDiv.innerHTML = `${this.createColorSwatch(colorMap.colors)} <span class="color-map-text">${escapeHtml(colorMap.description)}</span>`;
             const width = this.measureDiv.offsetWidth + 40; // Add padding for arrow and borders
             maxWidth = Math.max(maxWidth, width);
         }
@@ -422,7 +429,7 @@ class ColormapSelectorTool {
 
     updateSelectedColorMap() {
         this.selectedColorSwatch.innerHTML = (this.createColorSwatch(this.selectedColorMap.colors, this.selectedColorMap.kind === "categorical"));
-        this.selectedColorMapText.innerHTML = this.selectedColorMap.description;
+        this.selectedColorMapText.textContent = this.selectedColorMap.description;
     }
 
     populateColorMapOptions() {
@@ -430,7 +437,7 @@ class ColormapSelectorTool {
             const colorMapOption = document.createElement("div");
             colorMapOption.className = "color-map-option";
             colorMapOption.addEventListener('click', (event) => { this.handleColorMapSelection(colorMap) });
-            colorMapOption.innerHTML = `${this.createColorSwatch(colorMap.colors, colorMap.kind === "categorical")} <span class="color-map-text">${colorMap.description}</span>`;
+            colorMapOption.innerHTML = `${this.createColorSwatch(colorMap.colors, colorMap.kind === "categorical")} <span class="color-map-text">${escapeHtml(colorMap.description)}</span>`;
             this.colorMapOptions.appendChild(colorMapOption);
         }
     }
@@ -445,7 +452,7 @@ class ColormapSelectorTool {
             this.legends[colorMap.field].className = "color-legend-container";
             this.legends[colorMap.field].style.display = 'none';
             if ((colorMap.kind === "categorical") && ((colorMap.colors.length <= 20) || colorMap.showLegend) && Object.hasOwn(colorMap, "colorMapping")) {
-                new ColorLegend(this.legends[colorMap.field], this.datamap, this.colorData, colorMap.field, { colormap: colorMap.colorMapping });
+                new ColorLegend(this.legends[colorMap.field], this.datamap, this.colorData, colorMap.field, { colormap: colorMap.colorMapping, categories: colorMap.categories });
             } else if (colorMap.kind === "continuous") {
                 new Colorbar(this.legends[colorMap.field], { colormap: colorMap.colors, label: colorMap.description, min: colorMap.valueRange[0], max: colorMap.valueRange[1], integerData: colorMap.integerData });
             } else if (colorMap.kind === "datetime") {

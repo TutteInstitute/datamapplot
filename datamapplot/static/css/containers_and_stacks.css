@@ -173,3 +173,8 @@
     max-height: 25vh;
   }
 }
+
+/* Set by setWidgetVisible(); scripts may set display on the container itself. */
+.widget-hidden {
+    display: none !important;
+}

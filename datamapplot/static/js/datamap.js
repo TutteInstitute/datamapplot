@@ -12,6 +12,13 @@ function getLayerIndex(object) {
   return -1;
 }
 
+/** Escape text for use in HTML, including attribute values. */
+function escapeHtml(text) {
+  return String(text ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+}
+
 /**
  * WidgetRegistry - A simple pub/sub system for widget communication
  * 
@@ -247,6 +254,23 @@ class DataMap {
     this._viewStateListeners = new Map();
     this._hoverListeners = new Map();
     this._clickListeners = new Map();
+    this._selectionListeners = new Map();
+    this._pendingLassoHandlers = [];
+    this._pointColorsListeners = new Map();
+
+    // Histograms showing the selection, by the id of their own selection.
+    this._histograms = new Map();
+    // Search boxes: lower-cased values by field, whether each also filters the
+    // labels, and searches to run once the metadata is there.
+    this._searchArrays = new Map();
+    this._searchFiltersLabels = new Map();
+    this._pendingSearches = new Map();
+    // Resolved once addMetaData has been called
+    this.metaDataLoaded = new Promise(resolve => { this._resolveMetaDataLoaded = resolve; });
+    // Opacities chosen by the user for layers whose own opacity depends on the
+    // zoom (with a density overview).
+    this._layerOpacityScale = {};
+    this._densityOverviewVisible = true;
     this.deckgl.setProps({
       onViewStateChange: (params) => {
         for (const handler of this._viewStateListeners.values()) {
@@ -296,8 +320,12 @@ class DataMap {
    * this after setting initialViewState via setProps to keep every
    * subsystem (annotation overlay, minimap, hex zoom, etc.) in sync.
    * @param {Object} viewState  The new view state object.
+   * @param {Object} options
+   * @param {boolean} options.force  Update the density overview even if the
+   *   zoom has not changed.
    */
-  notifyViewStateChange(viewState) {
+  notifyViewStateChange(viewState, { force = false } = {}) {
+    if (force) this._densityOverviewLastT = null;
     for (const handler of this._viewStateListeners.values()) {
       try { handler({ viewState }); } catch (e) {
         console.error('Error in viewStateChange listener:', e);
@@ -337,6 +365,67 @@ class DataMap {
    */
   offClick(id) {
     this._clickListeners.delete(id);
+  }
+
+  /**
+   * Register a named listener called after the selection changes.
+   * @param {string} id   Unique key.
+   * @param {Function} handler  Called with no arguments.
+   */
+  onSelectionChange(id, handler) {
+    this._selectionListeners.set(id, handler);
+  }
+
+  /** Remove a selection-change listener by id. */
+  offSelectionChange(id) {
+    this._selectionListeners.delete(id);
+  }
+
+  /**
+   * Register a named listener called after the point colours change (e.g. a
+   * different colormap).
+   * @param {string} id   Unique key.
+   * @param {Function} handler  Called with no arguments.
+   */
+  onPointColorsChange(id, handler) {
+    this._pointColorsListeners.set(id, handler);
+  }
+
+  /** Remove a point-colours-change listener by id. */
+  offPointColorsChange(id) {
+    this._pointColorsListeners.delete(id);
+  }
+
+  _emit(listeners, name) {
+    for (const handler of listeners.values()) {
+      try { handler(); } catch (e) {
+        console.error(`Error in ${name} listener:`, e);
+      }
+    }
+  }
+
+  /** The current deck.gl viewport, or null before the first render. */
+  getViewport() {
+    const { viewManager } = this.deckgl;
+    return (viewManager && viewManager.getViewports()[0]) || null;
+  }
+
+  /** The current { longitude, latitude, zoom }. */
+  getViewState() {
+    const v = this.getViewport() || this.deckgl.props.initialViewState;
+    return { longitude: v.longitude, latitude: v.latitude, zoom: v.zoom };
+  }
+
+  /**
+   * Move the map.
+   * @param {Object} viewState  { longitude, latitude, zoom }, and any deck.gl
+   *   transition options.
+   * @param {Object} options
+   * @param {boolean} options.notify  Whether to call the view-state listeners.
+   */
+  setViewState(viewState, { notify = true } = {}) {
+    this.deckgl.setProps({ initialViewState: { pitch: 0, bearing: 0, ...viewState } });
+    if (notify) this.notifyViewStateChange(viewState, { force: true });
   }
 
   addPoints(pointData, {
@@ -803,14 +892,67 @@ class DataMap {
     }
 
     //  if search is enabled, add search data array
+    this._searchArrays.clear();
     if (this.searchField) {
-      this.searchArray = this.metaData[this.searchField].map(d => d.toLowerCase());
+      this.searchArray = this._getSearchArray(this.searchField);
+    }
+    const pendingSearches = [...this._pendingSearches.values()];
+    this._pendingSearches.clear();
+    pendingSearches.forEach(search => search());
+    this._resolveMetaDataLoaded();
+  }
+
+  /** The values of a metadata column as lower-case text. */
+  _getSearchArray(field) {
+    if (!this._searchArrays.has(field)) {
+      const values = (this.metaData && this.metaData[field]) || [];
+      this._searchArrays.set(field, Array.from(values, v => String(v ?? '').toLowerCase()));
+    }
+    return this._searchArrays.get(field);
+  }
+
+  /**
+   * Make a text input search the points. Does nothing if there is no such
+   * input, or it is connected already.
+   * @param {Object} options
+   * @param {string} options.inputId  The id of the input; also the key of its
+   *   selection, e.g. for addSelectionHandler.
+   * @param {string} options.checkboxId  The id of the "Filter labels" checkbox,
+   *   if any.
+   * @param {string} options.field  The metadata column to search.
+   */
+  connectSearch({ inputId, checkboxId = null, field = this.searchField }) {
+    const input = document.getElementById(inputId);
+    if (!input || input.dataset.searchConnected) return;
+    input.dataset.searchConnected = 'true';
+    const checkbox = checkboxId && document.getElementById(checkboxId);
+    const search = () => this.searchText(input.value, {
+      itemId: inputId,
+      field,
+      filterLabels: checkbox ? checkbox.checked : undefined,
+    });
+    let timer;
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(search, 250);
+    });
+    if (checkbox) {
+      checkbox.checked = false;
+      checkbox.addEventListener('change', () => {
+        if (inputId === this.searchItemId) this.filterLabelsOnSearch = checkbox.checked;
+        search();
+      });
     }
   }
 
+  /**
+   * Let a histogram show the distribution of the selection. Each histogram
+   * follows the selections made elsewhere, and keeps its own.
+   */
   connectHistogram(histogramItem) {
     this.histogramItem = histogramItem;
     this.histogramItemId = histogramItem.state.chart.chartContainerId;
+    this._histograms.set(this.histogramItemId, histogramItem);
   }
 
   addBackgroundImage(image, bounds) {
@@ -911,7 +1053,8 @@ class DataMap {
         id: `densityOverviewLayer_L${level}_R${tile.row}_C${tile.col}`,
         bounds: tile.bounds,
         image: tile.image,
-        opacity: opacity,
+        opacity: opacity * (this._layerOpacityScale.densityOverviewLayer ?? 1),
+        visible: this._densityOverviewVisible,
         parameters: { depthTest: false },
       });
       this._densityTileLayers.push(layer);
@@ -938,7 +1081,8 @@ class DataMap {
           id: `densityOverviewLayer_L${level}_R${tile.row}_C${tile.col}`,
           bounds: tile.bounds,
           image: tile.image,
-          opacity: opacity,
+          opacity: opacity * (this._layerOpacityScale.densityOverviewLayer ?? 1),
+          visible: this._densityOverviewVisible,
           parameters: { depthTest: false },
         });
         this._densityTileLayers.push(layer);
@@ -1022,7 +1166,9 @@ class DataMap {
         const oldLayer = this._densityTileLayers[i];
         const idx = this.layers.indexOf(oldLayer);
         if (idx !== -1) {
-          const updated = oldLayer.clone({ opacity: overallOpacity });
+          const updated = oldLayer.clone({
+            opacity: overallOpacity * (this._layerOpacityScale.densityOverviewLayer ?? 1),
+          });
           this.layers[idx] = updated;
           this._densityTileLayers[i] = updated;
         }
@@ -1035,7 +1181,7 @@ class DataMap {
     const pointIdx = this.layers.indexOf(this.pointLayer);
     if (pointIdx !== -1) {
       const updatedPoints = this.pointLayer.clone({
-        opacity: t,
+        opacity: t * (this._layerOpacityScale.dataPointLayer ?? 1),
         radiusMinPixels: t * origRadius,
         lineWidthMinPixels: t * origLineWidth,
       });
@@ -1050,34 +1196,37 @@ class DataMap {
     if (!this._densityTilePyramids) return;
     this._densityCurrentField = field;
     // Determine current opacity from one of the active tiles
+    const scale = this._layerOpacityScale.densityOverviewLayer ?? 1;
     const curOpacity = this._densityTileLayers.length > 0
       ? (this._densityTileLayers[0].props.opacity !== undefined
-        ? this._densityTileLayers[0].props.opacity : 1.0)
+        ? this._densityTileLayers[0].props.opacity / (scale || 1) : 1.0)
       : 1.0;
     this._setDensityTileLevel(this._densityCurrentLevel, curOpacity);
   }
 
-  async addSelectionHandler(callback, selectionKind = "lasso-selection", timeoutMs = 60000) {
-    const startTime = Date.now();
-
+  async addSelectionHandler(callback, selectionKind = "lasso-selection") {
     if (selectionKind === "lasso-selection") {
-      // Wait for the lasso selector to be available
-      while (!this.lassoSelector) {
-        if (Date.now() - startTime > timeoutMs) {
-          throw new Error('Timeout: lassoSelector did not become available within the specified timeout period');
-        }
-        await new Promise(resolve => setTimeout(resolve, 1000));
+      // The lasso selector is created once the points are loaded
+      if (this.lassoSelector) {
+        this.lassoSelector.registerSelectionHandler(callback);
+      } else {
+        this._pendingLassoHandlers.push(callback);
       }
-
-      this.lassoSelector.registerSelectionHandler(callback);
     } else {
       if (!this.selectionCallbacks) {
         this.selectionCallbacks = {};
       }
-      if (this.selectionCallbacks[selectionKind]) {
-        this.selectionCallbacks[selectionKind].push(callback);
-      }
-      this.selectionCallbacks[selectionKind] = [callback];
+      (this.selectionCallbacks[selectionKind] ??= []).push(callback);
+    }
+  }
+
+  /** Call the handlers of one kind of selection with the points selected now. */
+  _runSelectionCallbacks(selectionKind) {
+    const callbacks = (this.selectionCallbacks && this.selectionCallbacks[selectionKind]) || [];
+    if (callbacks.length === 0) return;
+    const selectedIndices = Array.from(this.getSelectedIndices());
+    for (const callback of callbacks) {
+      callback(selectedIndices);
     }
   }
 
@@ -1087,9 +1236,14 @@ class DataMap {
     const hasSelectedIndices = selectedIndices.size !== 0;
     const hasSemiSelectedIndices = semiSelectedIndices.size !== 0;
     const hasLassoSelection = this.dataSelectionManager.hasSpecialSelection();
+    // There may be selections with no point in common, e.g. a search without
+    // results. That is not the same as having no selection.
+    const isEmptySelection = !hasSelectedIndices && this.dataSelectionManager.hasSelection();
 
     // Update selected array
-    if (hasLassoSelection) {
+    if (isEmptySelection) {
+      this.selected.fill(0.0);  // all points dimmed
+    } else if (hasLassoSelection) {
       if (hasSelectedIndices) {
         if (hasSemiSelectedIndices) {
           this.selected.fill(-1.0);
@@ -1125,7 +1279,7 @@ class DataMap {
     // otherwise occlude the selected points when zoomed out, and force the
     // points to be fully visible regardless of the crossfade zoom state.
     const overviewActive = !!this._densityOverviewConfig;
-    const suppressOverview = overviewActive && hasSelectedIndices;
+    const suppressOverview = overviewActive && (hasSelectedIndices || isEmptySelection);
     const overviewSuppressionChanged =
       overviewActive && this._densityOverviewSuppressed !== suppressOverview;
     if (overviewActive) {
@@ -1133,7 +1287,7 @@ class DataMap {
     }
 
     const pointOpacityOverride = suppressOverview
-      ? 1.0
+      ? (this._layerOpacityScale.dataPointLayer ?? 1)
       : this.pointLayer.props.opacity;
 
     const updatedPointLayer = this.pointLayer.clone({
@@ -1186,7 +1340,8 @@ class DataMap {
 
     // Update label visibility when search filter is active
     if (this.labelLayer) {
-      const filteringSearch = itemId === this.searchItemId && this.filterLabelsOnSearch && hasSelectedIndices;
+      const filteringSearch = this._searchFiltersLabels.get(itemId)
+        && (hasSelectedIndices || isEmptySelection);
       if (!this._allLabelData) {
         this._allLabelData = this.labelLayer.props.data;
       }
@@ -1205,37 +1360,49 @@ class DataMap {
       }
     }
 
-    // Update histogram, if any
-    if (this.histogramItem && itemId !== this.histogramItemId) {
-      if (hasSelectedIndices) {
-        this.histogramItem.drawChartWithSelection(selectedIndices);
+    // Update the histograms: each shows what is selected elsewhere.
+    for (const [histogramId, histogram] of this._histograms) {
+      if (itemId === histogramId) continue;
+      const others = this.dataSelectionManager.getSelectedIndicesExcept(histogramId);
+      const keepInteraction = this.dataSelectionManager.hasItem(histogramId);
+      if (others !== null) {
+        histogram.drawChartWithSelection(others, { keepInteraction });
       } else {
-        this.histogramItem.removeChartWithSelection(selectedIndices);
+        histogram.removeChartWithSelection({ keepInteraction });
       }
     }
+
+    this._emit(this._selectionListeners, 'selectionChange');
   }
 
-  addSelection(selectedIndices, selectionKind) {
-    this.dataSelectionManager.addOrUpdateSelectedIndicesOfItem(selectedIndices, selectionKind);
+  /**
+   * Set the points selected by one control.
+   * @param {Iterable<number>} selectedIndices
+   * @param {string} selectionKind  The key of the control's selection.
+   * @param {Object} options
+   * @param {string|null} options.mode  How to combine with the control's
+   *   previous selection; by default, the current selection mode.
+   */
+  addSelection(selectedIndices, selectionKind, { mode = null } = {}) {
+    this.dataSelectionManager.addOrUpdateSelectedIndicesOfItem(selectedIndices, selectionKind, mode);
     this.highlightPoints(selectionKind);
-
-    if (this.selectionCallbacks && this.selectionCallbacks[selectionKind]) {
-      const currentSelectedIndices = Array.from(this.dataSelectionManager.getSelectedIndices());
-      for (let callback of this.selectionCallbacks[selectionKind]) {
-        callback(currentSelectedIndices);
-      }
-    }
+    this._runSelectionCallbacks(selectionKind);
   }
 
   removeSelection(selectionKind) {
     this.dataSelectionManager.removeSelectedIndicesOfItem(selectionKind);
     this.highlightPoints(selectionKind);
+    this._runSelectionCallbacks(selectionKind);
+  }
 
-    if (this.selectionCallbacks && this.selectionCallbacks[selectionKind]) {
-      const currentSelectedIndices = Array.from(this.dataSelectionManager.getSelectedIndices());
-      for (let callback of this.selectionCallbacks[selectionKind]) {
-        callback(currentSelectedIndices);
-      }
+  /** Remove every selection, and tell every selection handler. */
+  clearSelections() {
+    const kinds = new Set(this.dataSelectionManager.getItems());
+    this.dataSelectionManager.clearAllSelections();
+    this.highlightPoints();
+    kinds.forEach(kind => this._runSelectionCallbacks(kind));
+    if (this.lassoSelector && kinds.has(this.lassoSelectionItemId)) {
+      this.lassoSelector.runSelectionCallbacks();
     }
   }
 
@@ -1247,26 +1414,36 @@ class DataMap {
     this.highlightPoints();
   }
 
-  searchText(searchTerm) {
-    const searchTermLower = searchTerm.toLowerCase();
-    const selectedIndices = this.searchArray.reduce((indices, d, i) => {
-      if (d.indexOf(searchTermLower) >= 0) {
-        indices.push(i);
-      }
-      return indices;
-    }, []);
+  /**
+   * Select the points whose text contains the search term.
+   * @param {string} searchTerm  With an empty term, the selection is removed.
+   * @param {Object} options
+   * @param {string} options.itemId  The key of the selection.
+   * @param {string} options.field  The metadata column to search.
+   * @param {boolean} options.filterLabels  Whether to hide the labels of
+   *   clusters without results.
+   */
+  searchText(searchTerm, {
+    itemId = this.searchItemId,
+    field = this.searchField,
+    filterLabels = itemId === this.searchItemId && this.filterLabelsOnSearch,
+  } = {}) {
+    if (!this.metaData) {
+      this._pendingSearches.set(itemId, () => this.searchText(searchTerm, { itemId, field, filterLabels }));
+      return;
+    }
+    this._searchFiltersLabels.set(itemId, filterLabels);
     if (searchTerm === "") {
-      this.dataSelectionManager.removeSelectedIndicesOfItem(this.searchItemId);
-    } else {
-      this.dataSelectionManager.addOrUpdateSelectedIndicesOfItem(selectedIndices, this.searchItemId);
+      this.removeSelection(itemId);
+      return;
     }
-    if (this.selectionCallbacks && this.selectionCallbacks[this.searchItemId]) {
-      const currentSelectedIndices = Array.from(this.dataSelectionManager.getSelectedIndices());
-      for (let callback of this.selectionCallbacks[this.searchItemId]) {
-        callback(currentSelectedIndices);
-      }
-    }
-    this.highlightPoints(this.searchItemId);
+    const searchTermLower = searchTerm.toLowerCase();
+    const selectedIndices = [];
+    this._getSearchArray(field).forEach((text, i) => {
+      if (text.includes(searchTermLower)) selectedIndices.push(i);
+    });
+    // Results replace those of the previous keystrokes in any selection mode.
+    this.addSelection(selectedIndices, itemId, { mode: 'replace' });
   }
 
   recolorPoints(colorData, fieldName) {
@@ -1308,6 +1485,7 @@ class DataMap {
     });
     this.pointLayer = updatedPointLayer;
     this._swapDensityOverviewImage(fieldName);
+    this._emit(this._pointColorsListeners, 'pointColorsChange');
   }
 
   resetPointColors() {
@@ -1337,12 +1515,14 @@ class DataMap {
     });
     this.pointLayer = updatedPointLayer;
     this._swapDensityOverviewImage("none");
+    this._emit(this._pointColorsListeners, 'pointColorsChange');
   }
 
   // Layer management methods for widgets
   setLayerVisibility(layerId, visible) {
     // Density overview tiles are controlled as a group
     if (layerId === 'densityOverviewLayer' && this._densityTileLayers && this._densityTileLayers.length > 0) {
+      this._densityOverviewVisible = visible;
       for (let i = 0; i < this._densityTileLayers.length; i++) {
         const oldLayer = this._densityTileLayers[i];
         const idx = this.layers.indexOf(oldLayer);
@@ -1388,18 +1568,15 @@ class DataMap {
   }
 
   setLayerOpacity(layerId, opacity) {
-    // Density overview tiles are controlled as a group
-    if (layerId === 'densityOverviewLayer' && this._densityTileLayers && this._densityTileLayers.length > 0) {
-      for (let i = 0; i < this._densityTileLayers.length; i++) {
-        const oldLayer = this._densityTileLayers[i];
-        const idx = this.layers.indexOf(oldLayer);
-        if (idx !== -1) {
-          const updated = oldLayer.clone({ opacity });
-          this.layers[idx] = updated;
-          this._densityTileLayers[i] = updated;
-        }
+    // With a density overview, the opacity of these depends on the zoom
+    if (this._densityOverviewConfig && ['densityOverviewLayer', 'dataPointLayer'].includes(layerId)) {
+      this._layerOpacityScale[layerId] = opacity;
+      if (this._densityOverviewSuppressed) {
+        this.highlightPoints();
+      } else {
+        this._densityOverviewLastT = null;
+        this._updateDensityCrossfade(this.getViewState());
       }
-      this.deckgl.setProps({ layers: [...this.layers] });
       return;
     }
 
@@ -1452,9 +1629,8 @@ class DataMap {
   }
 
   getLayerOpacity(layerId) {
-    if (layerId === 'densityOverviewLayer' && this._densityTileLayers && this._densityTileLayers.length > 0) {
-      const l = this._densityTileLayers[0];
-      return l.props.opacity !== undefined ? l.props.opacity : 1.0;
+    if (this._densityOverviewConfig && ['densityOverviewLayer', 'dataPointLayer'].includes(layerId)) {
+      return this._layerOpacityScale[layerId] ?? 1.0;
     }
     const layerMap = {
       'imageLayer': this.imageLayer,

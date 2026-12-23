@@ -27,7 +27,11 @@ import pandas as pd
 import requests
 from colorspacious import cspace_convert
 from matplotlib.colors import rgb2hex, to_rgba
-from pandas.api.types import is_datetime64_any_dtype, is_string_dtype
+from pandas.api.types import (
+    is_bool_dtype,
+    is_datetime64_any_dtype,
+    is_string_dtype,
+)
 from rcssmin import cssmin
 from rjsmin import jsmin
 from scipy.spatial import Delaunay
@@ -38,6 +42,7 @@ import datetime as dt
 from warnings import warn
 
 from datamapplot.alpha_shapes import create_boundary_polygons, smooth_polygon
+from datamapplot.fields import metadata_to_json
 from datamapplot.fonts import can_reach_google_fonts, query_google_fonts
 from datamapplot.medoids import medoid
 from datamapplot.selection_handlers import SelectionHandlerBase
@@ -268,7 +273,7 @@ def get_js_dependency_sources(
         source content.
     """
     static_dir = Path(__file__).resolve().parent / "static" / "js"
-    js_dependencies = ["datamap.js", "data_selection_manager.js"]
+    js_dependencies = ["datamap.js", "data_selection_manager.js", "handler_tools.js"]
     js_dependencies_src = {}
 
     if multi_weight_labels:
@@ -461,7 +466,8 @@ def get_js_dependency_urls(
                 "or an iterable of SelectionHandlerBase instances."
             )
 
-    return list(set(js_dependency_urls))
+    # Without duplicates, and in order: some depend on earlier ones
+    return list(dict.fromkeys(js_dependency_urls))
 
 
 def get_css_dependency_urls(selection_handler=None):
@@ -1617,17 +1623,22 @@ def build_colormap_data(colormap_rawdata, colormap_metadata, base_colors):
         else:
             colors_array = array_to_colors(rawdata, cmap_name, colormap, cmap_colors)
 
-        color_data.append(
-            pd.DataFrame(
-                colors_array,
-                columns=[
-                    f"{metadata['field']}_r",
-                    f"{metadata['field']}_g",
-                    f"{metadata['field']}_b",
-                    f"{metadata['field']}_a",
-                ],
-            )
+        color_frame = pd.DataFrame(
+            colors_array,
+            columns=[f"{metadata['field']}_{channel}" for channel in "rgba"],
         )
+        mapping = colormap.get("colorMapping") or {}
+        legend_colors = {to_rgba(color) for color in mapping.values()}
+        if len(legend_colors) < len(mapping) < 2**16:
+            # Several categories share a color, so clicking on one of them in the
+            # legend needs more than the colors to find its points.
+            colormap["categories"] = [str(category) for category in mapping]
+            codes = {name: i for i, name in enumerate(colormap["categories"])}
+            color_frame[f"{metadata['field']}_category"] = np.array(
+                [codes.get(str(value), 2**16 - 1) for value in rawdata],
+                dtype=np.uint16,
+            )
+        color_data.append(color_frame)
 
     return colormaps, pd.concat(color_data, axis=1)
 
@@ -2072,6 +2083,19 @@ class FormattingDict(dict):
         return f"{{{key}}}"
 
 
+def _js_member(obj, name):
+    """JavaScript for a property of an object, whatever its name."""
+    name = str(name)
+    if name.isidentifier():
+        return f"{obj}.{name}"
+    return f"{obj}[{json.dumps(name)}]"
+
+
+def topic_tree_column_js(name):
+    """JavaScript for a metadata column's values at a topic's points."""
+    return f"label.points[0].map(x=>{_js_member('datamap.metaData', name)}[x])"
+
+
 # =============================================================================
 # Render HTML Helper Functions
 # =============================================================================
@@ -2441,120 +2465,68 @@ def prepare_hover_data(
     topic_tree_kwds = topic_tree_kwds.copy()
 
     if "hover_text" in point_dataframe.columns:
+        hover_data = point_dataframe[["hover_text"]].copy()
         if extra_point_data is not None:
             assert extra_point_data.shape[0] == point_dataframe.shape[0], (
                 "If `extra_point_data` is provided, it must have the same number of rows as "
                 "`point_dataframe`."
             )
+            # Rows correspond by position, whatever the indices are.
             hover_data = pd.concat(
-                [point_dataframe[["hover_text"]], extra_point_data],
+                [hover_data, extra_point_data.set_axis(hover_data.index, axis=0)],
                 axis=1,
             )
-            replacements = FormattingDict(
-                **{
-                    str(name): f"${{hoverData.{name}[index]}}"
-                    for name in hover_data.columns
-                }
-            )
-            if hover_text_html_template is not None:
-                get_tooltip = (
-                    '({index, picked, layer}) => picked ? {"html": `'
-                    + hover_text_html_template.format_map(replacements)
-                    + "`} : null"
-                )
-            else:
-                get_tooltip = "({index}) => hoverData.hover_text[index]"
-
-            if on_click is not None:
-                on_click = (
-                    "({index, picked, layer}, event) => { if (picked) {"
-                    + on_click.format_map(replacements)
-                    + " } }"
-                )
-
-            if (
-                "button_on_click" in topic_tree_kwds
-                and topic_tree_kwds["button_on_click"] is not None
-            ):
-                topic_tree_replacements = FormattingDict(
-                    **{
-                        str(name): f"label.points[0].map(x=>datamap.metaData.{name}[x])"
-                        for name in hover_data.columns
-                    }
-                )
-                topic_tree_kwds["button_on_click"] = topic_tree_kwds[
-                    "button_on_click"
-                ].format_map(topic_tree_replacements)
-        else:
-            hover_data = point_dataframe[["hover_text"]].copy()
-            get_tooltip = "({index}) => hoverData.hover_text[index]"
-
-            replacements = FormattingDict(
-                **{
-                    str(name): f"${{hoverData.{name}[index]}}"
-                    for name in hover_data.columns
-                }
-            )
-
-            if on_click is not None:
-                on_click = (
-                    "({index, picked, layer}, event) => { if (picked) {"
-                    + on_click.format_map(replacements)
-                    + " } }"
-                )
-            if (
-                "button_on_click" in topic_tree_kwds
-                and topic_tree_kwds["button_on_click"] is not None
-            ):
-                topic_tree_replacements = FormattingDict(
-                    **{
-                        str(name): f"label.points[0].map(x=>datamap.metaData.{name}[x])"
-                        for name in hover_data.columns
-                    }
-                )
-                topic_tree_kwds["button_on_click"] = topic_tree_kwds[
-                    "button_on_click"
-                ].format_map(topic_tree_replacements)
-
     elif extra_point_data is not None:
         hover_data = extra_point_data.copy()
-        replacements = FormattingDict(
+    else:
+        return {
+            "hover_data": pd.DataFrame(columns=("hover_text",)),
+            "get_tooltip": "null",
+            "on_click": on_click,
+            "topic_tree_kwds": topic_tree_kwds,
+        }
+
+    if hover_text_html_template is not None and extra_point_data is not None:
+        # Missing values are shown as nothing, rather than as "null".
+        tooltip_replacements = FormattingDict(
             **{
-                str(name): f"${{hoverData.{name}[index]}}"
+                str(name): f"${{{_js_member('hoverData', name)}[index] ?? ''}}"
                 for name in hover_data.columns
             }
         )
-        if hover_text_html_template is not None:
-            get_tooltip = (
-                '({index, picked, layer}) => picked ? {"html": `'
-                + hover_text_html_template.format_map(replacements)
-                + "`} : null"
-            )
-        else:
-            get_tooltip = "null"
+        get_tooltip = (
+            '({index, picked, layer}) => picked ? {"html": `'
+            + hover_text_html_template.format_map(tooltip_replacements)
+            + "`} : null"
+        )
+    elif "hover_text" in point_dataframe.columns:
+        get_tooltip = "({index}) => hoverData.hover_text[index]"
+    else:
+        get_tooltip = "null"
 
-        if on_click is not None:
-            on_click = (
-                "({index, picked, layer}, event) => { if (picked) {"
-                + on_click.format_map(replacements)
-                + " } }"
-            )
-        if (
-            "button_on_click" in topic_tree_kwds
-            and topic_tree_kwds["button_on_click"] is not None
-        ):
-            topic_tree_replacements = FormattingDict(
+    if on_click is not None:
+        replacements = FormattingDict(
+            **{
+                str(name): f"${{{_js_member('hoverData', name)}[index]}}"
+                for name in hover_data.columns
+            }
+        )
+        on_click = (
+            "({index, picked, layer}, event) => { if (picked) {"
+            + on_click.format_map(replacements)
+            + " } }"
+        )
+
+    if topic_tree_kwds.get("button_on_click") is not None:
+        topic_tree_kwds["button_on_click"] = topic_tree_kwds[
+            "button_on_click"
+        ].format_map(
+            FormattingDict(
                 **{
-                    str(name): f"label.points[0].map(x=>datamap.metaData.{name}[x])"
-                    for name in hover_data.columns
+                    str(name): topic_tree_column_js(name) for name in hover_data.columns
                 }
             )
-            topic_tree_kwds["button_on_click"] = topic_tree_kwds[
-                "button_on_click"
-            ].format_map(topic_tree_replacements)
-    else:
-        hover_data = pd.DataFrame(columns=("hover_text",))
-        get_tooltip = "null"
+        )
 
     return {
         "hover_data": hover_data,
@@ -2631,6 +2603,9 @@ def prepare_histogram_data(
         generate_bins_from_temporal_data,
     )
 
+    if is_bool_dtype(histogram_data.dtype):
+        histogram_data = histogram_data.map(str, na_action="ignore")
+
     if isinstance(histogram_data.dtype, pd.CategoricalDtype):
         return generate_bins_from_categorical_data(
             histogram_data, histogram_n_bins, histogram_range
@@ -2692,6 +2667,9 @@ def prepare_colormap_data(
         (color_metadata, color_data, enable_colormap_selector, colormap_rawdata)
     """
     if colormap_rawdata is not None and colormap_metadata is not None:
+        # The per-layer colormaps are added to copies, not to the caller's lists.
+        colormap_rawdata = list(colormap_rawdata)
+        colormap_metadata = list(colormap_metadata)
         jch_colors = cspace_convert(
             point_dataframe[["r", "g", "b"]].values / 255, "sRGB1", "JCh"
         )
@@ -2814,7 +2792,7 @@ def encode_inline_data(
     gzipped_bytes = gzip.compress(arrow_bytes)
     base64_point_data = base64.b64encode(gzipped_bytes).decode()
 
-    json_bytes = json.dumps(hover_data.to_dict(orient="list")).encode()
+    (json_bytes,) = metadata_to_json(hover_data)
     gzipped_bytes = gzip.compress(json_bytes)
     base64_hover_data = base64.b64encode(gzipped_bytes).decode()
 
@@ -2953,17 +2931,14 @@ def write_offline_data(
 
     n_chunks = (point_data.shape[0] // offline_data_chunk_size) + 1
 
-    for i in range(n_chunks):
+    metadata_chunks = metadata_to_json(hover_data, offline_data_chunk_size, n_chunks)
+    for i, metadata_chunk in enumerate(metadata_chunks):
         chunk_start = i * offline_data_chunk_size
         chunk_end = min((i + 1) * offline_data_chunk_size, point_data.shape[0])
         with gzip.open(f"{file_prefix}_point_data_{i}.zip", "wb") as f:
             point_data[chunk_start:chunk_end].to_feather(f, compression="uncompressed")
         with gzip.open(f"{file_prefix}_meta_data_{i}.zip", "wb") as f:
-            f.write(
-                json.dumps(
-                    hover_data[chunk_start:chunk_end].to_dict(orient="list")
-                ).encode()
-            )
+            f.write(metadata_chunk)
         if enable_colormap_selector:
             with gzip.open(f"{file_prefix}_color_data_{i}.zip", "wb") as f:
                 color_data[chunk_start:chunk_end].to_feather(
@@ -3003,7 +2978,9 @@ def write_offline_data(
     }
 
 
-def prepare_selection_handler(selection_handler, custom_html, custom_js, custom_css):
+def prepare_selection_handler(
+    selection_handler, custom_html, custom_js, custom_css, context=None
+):
     """
     Process selection handler and merge its HTML/JS/CSS with custom content.
 
@@ -3017,6 +2994,8 @@ def prepare_selection_handler(selection_handler, custom_html, custom_js, custom_
         Existing custom JavaScript.
     custom_css : str or None
         Existing custom CSS.
+    context : WidgetContext or None
+        The contents of the plot, for the handlers to check their options against.
 
     Returns
     -------
@@ -3032,15 +3011,21 @@ def prepare_selection_handler(selection_handler, custom_html, custom_js, custom_
 
     def _process_one(handler):
         nonlocal custom_html, custom_js, custom_css
+        if context is not None and hasattr(handler, "prepare"):
+            handler.prepare(context)
+        # With several handlers of one kind, ids get a suffix as in the panel.
+        panel = next(iter(getattr(handler, "widgets", [])), None)
+        scope = getattr(panel, "scope_ids", lambda text: text)
+
         if custom_html is None:
-            custom_html = handler.html
+            custom_html = scope(handler.html)
         else:
-            custom_html += handler.html
+            custom_html += scope(handler.html)
 
         # Each handler's script gets its own block, so handlers can share
         # top-level names, and one failing handler does not stop the others.
         script = (
-            "\ntry {\n" + handler.javascript + "\n} catch (error) {\n"
+            "\ntry {\n" + scope(handler.javascript) + "\n} catch (error) {\n"
             f"  console.error({json.dumps(type(handler).__name__ + ' failed to initialise:')}, error);\n"
             "}\n"
         )
@@ -3050,9 +3035,9 @@ def prepare_selection_handler(selection_handler, custom_html, custom_js, custom_
             custom_js += script
 
         if custom_css is None:
-            custom_css = handler.css
+            custom_css = scope(handler.css)
         else:
-            custom_css += handler.css
+            custom_css += scope(handler.css)
 
         # Collect any widgets owned by this handler
         if hasattr(handler, "widgets"):
