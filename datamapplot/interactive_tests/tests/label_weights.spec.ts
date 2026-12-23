@@ -20,11 +20,13 @@ async function ink(page: Page) {
   });
 }
 
-test('label weights share collision priorities through search and reset', async ({ page }) => {
-  // Headless Firefox on Windows can expose the WebGL 2 API but fail to create a context.
+// Headless Firefox on Windows can expose the WebGL 2 API but fail to create a context.
+test.beforeEach(async ({ page }) => {
   const hasWebGL2 = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
-  test.skip(!hasWebGL2, 'The label rendering test requires a WebGL 2 context');
+  test.skip(!hasWebGL2, 'The label rendering tests require a WebGL 2 context');
+});
 
+test('label weights share collision priorities through search and reset', async ({ page }) => {
   await page.goto('http://localhost:8000/label_weights.html');
   await page.waitForFunction(() => {
     const map = (window as any).datamap;
@@ -81,7 +83,8 @@ test('label glyphs with ink left of their origin are not cut off', async ({ page
   expect(stored / drawn).toBeLessThan(1.1);
 });
 
-test('the current view state follows the map after zooming', async ({ page }) => {
+test('the current view state follows the map after zooming', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile-safari', 'page.mouse.wheel is not supported on mobile webkit');
   await page.goto('http://localhost:8000/label_weights.html');
   await page.waitForFunction(() => (window as any).datamap?.deckgl?.viewManager?.getViewports().length);
   const zooms = () => page.evaluate(() => {
