@@ -40,7 +40,7 @@ class RESTSearchWidget {
                     <input 
                         type="text" 
                         class="rest-search-input" 
-                        placeholder="${this.config.placeholder}"
+                        placeholder="${escapeHtml(this.config.placeholder)}"
                         autocomplete="off"
                     />
                     <div class="rest-search-loading" style="display: none;">
@@ -104,31 +104,23 @@ class RESTSearchWidget {
     }
 
     async performSearch(query) {
-        // Cancel previous request if still pending
-        if (this.currentRequest) {
-            this.currentRequest.abort();
-        }
+        this.cancelRequest();
 
         this.lastQuery = query;
         this.showLoading();
         this.hideError();
 
+        const request = new AbortController();
+        this.currentRequest = request;
+        let timedOut = false;
+        const timeoutId = setTimeout(() => {
+            timedOut = true;
+            request.abort();
+        }, this.config.timeout_ms);
+
         try {
-            // Create abort controller for this request
-            this.currentRequest = new AbortController();
-            
-            // Build request
-            const requestOptions = this.buildRequest(query);
-            requestOptions.signal = this.currentRequest.signal;
-
-            // Set timeout
-            const timeoutId = setTimeout(() => {
-                this.currentRequest.abort();
-            }, this.config.timeout_ms);
-
-            // Perform fetch
-            const response = await fetch(this.config.endpoint_url, requestOptions);
-            clearTimeout(timeoutId);
+            const { url, options } = this.buildRequest(query);
+            const response = await fetch(url, { ...options, signal: request.signal });
 
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -139,18 +131,26 @@ class RESTSearchWidget {
             // Extract results using response_path
             const results = this.extractResults(data);
             
-            this.handleResults(results);
+            // A newer search, or clearing it, makes these results stale
+            if (this.currentRequest === request) this.handleResults(results);
 
         } catch (error) {
-            if (error.name === 'AbortError') {
-                console.log('Search request cancelled');
-            } else {
-                this.handleError(error);
+            if (this.currentRequest === request) {
+                this.handleError(timedOut ? new Error('the request timed out') : error);
             }
         } finally {
-            this.hideLoading();
-            this.currentRequest = null;
+            clearTimeout(timeoutId);
+            if (this.currentRequest === request) {
+                this.hideLoading();
+                this.currentRequest = null;
+            }
         }
+    }
+
+    cancelRequest() {
+        const request = this.currentRequest;
+        this.currentRequest = null;
+        if (request) request.abort();
     }
 
     buildRequest(query) {
@@ -162,21 +162,30 @@ class RESTSearchWidget {
             }
         };
 
+        const url = new URL(this.config.endpoint_url, window.location.href);
         if (this.config.http_method === 'POST') {
-            // Replace {query} placeholder in request body template
-            const body = JSON.parse(
-                JSON.stringify(this.config.request_body_template)
-                    .replace(/\{query\}/g, query)
-            );
-            options.body = JSON.stringify(body);
+            options.body = JSON.stringify(this.fillTemplate(this.config.request_body_template, query));
         } else {
-            // For GET, append query as URL parameter
-            const url = new URL(this.config.endpoint_url);
-            url.searchParams.append('query', query);
-            options.url = url.toString();
+            // For GET, the template gives the URL parameters
+            const params = this.fillTemplate(this.config.request_body_template, query);
+            for (const [name, value] of Object.entries(params)) {
+                url.searchParams.append(name, typeof value === 'object' ? JSON.stringify(value) : value);
+            }
         }
 
-        return options;
+        return { url: url.toString(), options };
+    }
+
+    /** Replace {query} in all strings of a (nested) template. */
+    fillTemplate(template, query) {
+        if (typeof template === 'string') return template.replaceAll('{query}', () => query);
+        if (Array.isArray(template)) return template.map(item => this.fillTemplate(item, query));
+        if (template && typeof template === 'object') {
+            return Object.fromEntries(
+                Object.entries(template).map(([key, value]) => [key, this.fillTemplate(value, query)])
+            );
+        }
+        return template;
     }
 
     extractResults(data) {
@@ -219,7 +228,7 @@ class RESTSearchWidget {
         // Update result count display
         this.updateResultCount(pointIds.length);
 
-        this.datamap.addSelection(pointIds.map(Number), this.selectionKind);
+        this.datamap.addSelection(pointIds.map(Number), this.selectionKind, { mode: 'replace' });
     }
 
     handleError(error) {
@@ -238,6 +247,7 @@ class RESTSearchWidget {
     }
 
     clearResults() {
+        this.cancelRequest();
         this.lastQuery = '';
         this.lastResults = [];
         this.hideError();

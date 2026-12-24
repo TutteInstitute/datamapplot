@@ -1155,7 +1155,8 @@ class TestLayerToggleWidget:
     def test_default_layers(self):
         """Test that default layers are created."""
         widget = LayerToggleWidget()
-        assert len(widget.layers) == 6
+        # Nothing is changed in the plot by merely adding the widget.
+        assert all(set(layer) == {"id", "label"} for layer in widget.layers)
         layer_ids = [l["id"] for l in widget.layers]
         assert "imageLayer" in layer_ids
         assert "edgeLayer" in layer_ids

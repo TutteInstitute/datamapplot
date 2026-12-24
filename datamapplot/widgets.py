@@ -6,10 +6,16 @@ adding modular UI components to interactive data map plots. Widgets can be
 placed in corner quadrants or slide-out drawers.
 """
 
+import html
 import json
+import re
 import warnings
+from dataclasses import dataclass
+
+import pandas as pd
 
 from datamapplot.config import ConfigManager
+from datamapplot.fields import Field
 
 cfg = ConfigManager()
 
@@ -73,6 +79,40 @@ def _warn_widget_darkmode(widget_name, stacklevel):
         FutureWarning,
         stacklevel=stacklevel,
     )
+
+
+@dataclass(frozen=True)
+class WidgetContext:
+    """What a plot contains, as passed to :meth:`WidgetBase.prepare`.
+
+    Attributes
+    ----------
+    metadata : pd.DataFrame
+        The metadata of each point, i.e. ``datamap.metaData`` in JavaScript:
+        ``hover_text`` (if any), and the columns of ``extra_point_data``.
+
+    labels : pd.DataFrame
+        The labels, i.e. ``datamap.labelData`` in JavaScript.
+
+    points : pd.DataFrame
+        The position (``x``, ``y``) and colour of each point.
+    """
+
+    metadata: pd.DataFrame
+    labels: pd.DataFrame
+    points: pd.DataFrame
+
+    @property
+    def n_points(self):
+        return len(self.points)
+
+
+def _suffix_ids(text, ids, suffix):
+    """Add a suffix to each of the given element ids in HTML, CSS or JS."""
+    if not suffix or not ids:
+        return text
+    alternatives = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
+    return re.sub(rf"(?<![\w-])({alternatives})(?![\w-])", rf"\1{suffix}", text)
 
 
 class WidgetBase:
@@ -148,6 +188,29 @@ class WidgetBase:
             # Caller, config wrapper, subclass __init__, this __init__, helper.
             _warn_widget_darkmode(type(self).__name__, stacklevel=5)
         self.kwargs = kwargs
+        # Tells apart the elements inside several widgets of one kind; set by
+        # assign_widget_ids when rendering. Empty for the first one.
+        self.instance_suffix = ""
+
+    def prepare(self, context):
+        """Prepare the widget for a plot, before it is rendered.
+
+        Called once each time a plot with this widget is rendered. Subclasses
+        can override this to check their options against the data, and to send
+        data to the page.
+
+        Parameters
+        ----------
+        context : WidgetContext
+            The metadata, labels and points of the plot.
+
+        Returns
+        -------
+        dict or None
+            Data that can be written as JSON, available to the widget's
+            JavaScript as ``window.widgetData.widgets[widget_id]``.
+        """
+        return None
 
     @property
     def html(self):
@@ -378,9 +441,19 @@ class SelectionWidget(WidgetBase):
             f"{title_html}"
             f'<div id="{container_id}-content" '
             f'class="selection-widget-content">'
-            f"{self.inner_html}"
+            f"{self.scope_ids(self.inner_html)}"
             f"</div></div>"
         )
+
+    def scope_ids(self, text):
+        """Make the ids of the inner elements unique to this widget.
+
+        With several handlers of one kind, the ids found in ``inner_html`` get
+        a suffix (except in the first). Apply this to any HTML, CSS or
+        JavaScript that refers to those ids.
+        """
+        ids = set(re.findall(r'\bid="([^"]+)"', self.inner_html))
+        return _suffix_ids(text, ids, self.instance_suffix)
 
     @property
     def css(self):
@@ -533,7 +606,7 @@ class TitleWidget(WidgetBase):
         )
         html = f"""
 <div id="{self.get_container_id()}" class="container-box">
-  <span id="main-title" class="title-text"{title_style}>
+  <span id="main-title{self.instance_suffix}" class="title-text"{title_style}>
     {self.title_text}
   </span>
 """
@@ -569,8 +642,9 @@ class SearchWidget(WidgetBase):
     placeholder : str, optional
         Placeholder text for search input. Default is "🔍".
 
-    search_field : str, optional
-        Field name to search in the data. Default is "hover_text".
+    search_field : str or Field, optional
+        The metadata column to search: "hover_text", or a column of
+        ``extra_point_data``. Default is "hover_text".
 
     show_filter_labels : bool, optional
         Show a "Filter labels" checkbox that, when checked, hides the labels
@@ -596,21 +670,38 @@ class SearchWidget(WidgetBase):
         super().__init__(**kwargs)
 
         self.placeholder = placeholder
-        self.search_field = search_field
+        self.search_field = Field.of(search_field).name
         self.show_filter_labels = show_filter_labels
+
+    def prepare(self, context):
+        if self.search_field in context.metadata.columns:
+            return None
+        if self.search_field != "hover_text":
+            Field(self.search_field).resolve(context.metadata)  # raises
+        columns = ", ".join(str(name) for name in context.metadata.columns)
+        warnings.warn(
+            "The search widget has nothing to search, as there is no hover text. "
+            f"Set its search_field to one of: {columns}"
+        )
+
+    @property
+    def search_item_id(self):
+        """The id of the text input, which also identifies its selection."""
+        return f"text-search{self.instance_suffix}"
 
     @property
     def html(self):
+        suffix = self.instance_suffix
         filter_labels = ""
         if self.show_filter_labels:
-            filter_labels = """
-  <label id="filter-labels-label" class="search-filter-labels">
-    <input type="checkbox" id="filter-labels-checkbox" />
+            filter_labels = f"""
+  <label id="filter-labels-label{suffix}" class="search-filter-labels">
+    <input type="checkbox" id="filter-labels-checkbox{suffix}" />
     Filter labels
   </label>"""
         return f"""
 <div id="{self.get_container_id()}" class="container-box">
-  <input autocomplete="off" type="search" id="text-search" placeholder="{self.placeholder}" />{filter_labels}
+  <input autocomplete="off" type="search" id="{self.search_item_id}" placeholder="{html.escape(self.placeholder)}" />{filter_labels}
 </div>
 """
 
@@ -632,27 +723,13 @@ class SearchWidget(WidgetBase):
 
     @property
     def javascript(self):
-        """Configure search functionality in DataMap."""
-        import json
-
+        """Connect the search box to the DataMap."""
         return f"""
-(function() {{
-    const searchInput = document.querySelector('#text-search');
-    if (!searchInput) return;
-    
-    function initSearch() {{
-        if (window.datamap) {{
-            window.datamap.searchField = {json.dumps(self.search_field)};
-            console.log('Search widget configured for field:', window.datamap.searchField);
-        }}
-    }}
-    
-    if (window.datamap) {{
-        initSearch();
-    }} else {{
-        document.addEventListener('datamapDataLoaded', initSearch);
-    }}
-}})();
+window.datamap.connectSearch({{
+    inputId: {json.dumps(self.search_item_id)},
+    checkboxId: {json.dumps(f"filter-labels-checkbox{self.instance_suffix}")},
+    field: {json.dumps(self.search_field)},
+}});
 """
 
 
@@ -717,6 +794,24 @@ class TopicTreeWidget(WidgetBase):
         self.color_bullets = color_bullets
         self.button_on_click = button_on_click
         self.button_icon = button_icon
+        self._button_code = None
+
+    def prepare(self, context):
+        self._button_code = None
+        if self.button_on_click is None:
+            return
+        from datamapplot.interactive_helpers import topic_tree_column_js
+
+        # Only the names of columns are replaced, so that other braces in the
+        # code need no escaping. "${...}" is JavaScript's own syntax.
+        columns = {str(name) for name in context.metadata.columns}
+        if columns:
+            names = "|".join(re.escape(name) for name in columns)
+            self._button_code = re.sub(
+                rf"(?<![${{]){{({names})}}(?!}})",
+                lambda match: topic_tree_column_js(match.group(1)),
+                self.button_on_click,
+            )
 
     @property
     def html(self):
@@ -730,8 +825,6 @@ class TopicTreeWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate TopicTree component."""
-        import json
-
         container_id = self.get_container_id()
         widget_id = self.widget_id
 
@@ -739,7 +832,7 @@ class TopicTreeWidget(WidgetBase):
         button_handlers = ""
         if self.button_on_click:
             # Extract the code between quotes if it's a string literal
-            click_code = self.button_on_click
+            click_code = self._button_code or self.button_on_click
             if click_code.startswith(('"', "'")) and click_code.endswith(('"', "'")):
                 click_code = click_code[1:-1]
             button_handlers = f"""
@@ -774,6 +867,7 @@ class TopicTreeWidget(WidgetBase):
                 fontSize: {json.dumps(self.font_size)},
                 colorBullets: {str(self.color_bullets).lower()},
                 resizable: {str(self.resizable).lower()},
+                idSuffix: {json.dumps(self.instance_suffix)},
             }}
         );
         {button_handlers}
@@ -788,7 +882,7 @@ class TopicTreeWidget(WidgetBase):
             }}
         }}, 150);
         
-        window.datamap.onViewStateChange('topicTree', debounced);
+        window.datamap.onViewStateChange({json.dumps(f"topicTree{self.instance_suffix}")}, debounced);
         
         // Store reference
         window.datamap.widgets = window.datamap.widgets || {{}};
@@ -918,8 +1012,6 @@ class HistogramWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate D3Histogram with data."""
-        import json
-
         container_id = self.get_container_id()
         widget_id = self.widget_id
         return f"""
@@ -945,7 +1037,7 @@ class HistogramWidget(WidgetBase):
             if (chartSelectedIndices === null) {{
                 window.datamap.removeSelection('{container_id}');
             }} else {{
-                window.datamap.addSelection(chartSelectedIndices, '{container_id}');
+                window.datamap.addSelection(chartSelectedIndices, '{container_id}', {{ mode: 'replace' }});
             }}
         }};
         
@@ -1046,9 +1138,6 @@ class ColormapSelectorWidget(WidgetBase):
         
         // Get legendContainer from datamap (set by LegendWidget)
         const legendContainer = window.datamap.legendContainer;
-        if (!legendContainer) {{
-            console.warn('Legend container not available for colormap selector');
-        }}
         
         // Get color data from datamap (loaded by data loading pipeline)
         const colorData = window.datamap.colorData;
@@ -1063,7 +1152,9 @@ class ColormapSelectorWidget(WidgetBase):
             container,
             colorData,
             legendContainer,
-            window.datamap
+            window.datamap,
+            undefined,
+            {json.dumps(self.instance_suffix)}
         );
         
         // Store reference
@@ -1246,8 +1337,6 @@ class SelectionControlWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate SelectionControl."""
-        import json
-
         container_id = self.get_container_id()
         widget_id = self.widget_id
 
@@ -1269,7 +1358,8 @@ class SelectionControlWidget(WidgetBase):
                 showModes: {str(self.show_modes).lower()},
                 showGroups: {str(self.show_groups).lower()},
                 showClear: {str(self.show_clear).lower()},
-                maxGroups: {self.max_groups}
+                maxGroups: {self.max_groups},
+                idSuffix: {json.dumps(self.instance_suffix)}
             }}
         );
         
@@ -1297,11 +1387,14 @@ class LayerToggleWidget(WidgetBase):
     ----------
     layers : list of dict, optional
         List of layer configurations. Each dict should have:
-        - 'id': str - Layer identifier ('points', 'labels', 'clusters')
+        - 'id': str - Layer identifier: 'imageLayer', 'densityOverviewLayer',
+          'edgeLayer', 'dataPointLayer', 'hexagonLayer', 'labelLayer' or
+          'boundaryLayer'
         - 'label': str - Display name for the layer
-        - 'visible': bool - Initial visibility
-        - 'opacity': float - Initial opacity (0.0-1.0)
-        Default layers: points, labels, clusters
+        - 'visible': bool, optional - Initial visibility
+        - 'opacity': float, optional - Initial opacity (0.0-1.0)
+        Visibility and opacity stay as they are in the plot if not given.
+        Default: all layers that the plot has.
 
     show_opacity : bool, optional
         Whether to show opacity sliders. Default is True.
@@ -1328,37 +1421,16 @@ class LayerToggleWidget(WidgetBase):
         # user asked for are worth a warning when missing.
         self.warn_missing_layers = layers is not None
         self.layers = layers or [
-            {
-                "id": "imageLayer",
-                "label": "Background",
-                "visible": True,
-                "opacity": 1.0,
-            },
-            {
-                "id": "edgeLayer",
-                "label": "Edges",
-                "visible": True,
-                "opacity": 1.0,
-            },
-            {
-                "id": "dataPointLayer",
-                "label": "Points",
-                "visible": True,
-                "opacity": 1.0,
-            },
-            {
-                "id": "hexagonLayer",
-                "label": "Density Heatmap",
-                "visible": True,
-                "opacity": 0.6,
-            },
-            {"id": "labelLayer", "label": "Labels", "visible": True, "opacity": 1.0},
-            {
-                "id": "boundaryLayer",
-                "label": "Cluster Boundaries",
-                "visible": True,
-                "opacity": 0.5,
-            },
+            {"id": layer_id, "label": label}
+            for layer_id, label in [
+                ("imageLayer", "Background"),
+                ("densityOverviewLayer", "Density Overview"),
+                ("edgeLayer", "Edges"),
+                ("dataPointLayer", "Points"),
+                ("hexagonLayer", "Density Heatmap"),
+                ("labelLayer", "Labels"),
+                ("boundaryLayer", "Cluster Boundaries"),
+            ]
         ]
         self.show_opacity = show_opacity
 
@@ -1369,8 +1441,6 @@ class LayerToggleWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate LayerToggle."""
-        import json
-
         container_id = self.get_container_id()
         widget_id = self.widget_id
 
@@ -1391,7 +1461,8 @@ class LayerToggleWidget(WidgetBase):
             {{
                 layers: {json.dumps(self.layers)},
                 showOpacity: {str(self.show_opacity).lower()},
-                warnMissing: {str(self.warn_missing_layers).lower()}
+                warnMissing: {str(self.warn_missing_layers).lower()},
+                idSuffix: {json.dumps(self.instance_suffix)}
             }}
         );
         
@@ -1490,8 +1561,6 @@ class MiniMapWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate MiniMap."""
-        import json
-
         container_id = self.get_container_id()
         widget_id = self.widget_id
 
@@ -1632,8 +1701,6 @@ class RESTSearchWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate RESTSearchWidget."""
-        import json
-
         container_id = self.get_container_id()
         widget_id = self.widget_id
         config = self.collect_widget_data()
@@ -1788,8 +1855,6 @@ class AnnotationWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate AnnotationWidget."""
-        import json
-
         container_id = self.get_container_id()
         widget_id = self.widget_id
         config = self.collect_widget_data()

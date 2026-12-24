@@ -13,9 +13,11 @@ class SelectionControl {
             showClear: options.showClear !== undefined ? options.showClear : true,
             maxGroups: options.maxGroups || 10,
         };
+        this.idSuffix = options.idSuffix || '';
 
         this.render();
         this.attachEventListeners();
+        datamap.onSelectionChange(`selectionControl${this.idSuffix}`, () => this.updateSaveButtonState());
     }
 
     render() {
@@ -70,7 +72,7 @@ class SelectionControl {
             const clearButton = document.createElement('button');
             clearButton.className = 'selection-control-clear-button';
             clearButton.textContent = 'Clear Selection';
-            clearButton.id = 'clear-selection-btn';
+            clearButton.id = `clear-selection-btn${this.idSuffix}`;
             this.container.appendChild(clearButton);
         }
 
@@ -90,13 +92,13 @@ class SelectionControl {
 
             const groupInput = document.createElement('input');
             groupInput.type = 'text';
-            groupInput.id = 'group-name-input';
+            groupInput.id = `group-name-input${this.idSuffix}`;
             groupInput.className = 'group-name-input';
             groupInput.placeholder = 'Group name...';
             groupInput.maxLength = 30;
 
             const saveButton = document.createElement('button');
-            saveButton.id = 'save-group-btn';
+            saveButton.id = `save-group-btn${this.idSuffix}`;
             saveButton.className = 'save-group-button';
             saveButton.textContent = 'Save';
             saveButton.disabled = true;
@@ -107,7 +109,7 @@ class SelectionControl {
 
             // Groups list
             const groupsList = document.createElement('div');
-            groupsList.id = 'selection-groups-list';
+            groupsList.id = `selection-groups-list${this.idSuffix}`;
             groupsList.className = 'selection-groups-list';
             groupsSection.appendChild(groupsList);
 
@@ -119,7 +121,7 @@ class SelectionControl {
     }
 
     renderGroupsList() {
-        const groupsList = document.getElementById('selection-groups-list');
+        const groupsList = document.getElementById(`selection-groups-list${this.idSuffix}`);
         if (!groupsList) return;
 
         groupsList.innerHTML = '';
@@ -205,11 +207,10 @@ class SelectionControl {
 
         // Clear button
         if (this.options.showClear) {
-            const clearButton = document.getElementById('clear-selection-btn');
+            const clearButton = document.getElementById(`clear-selection-btn${this.idSuffix}`);
             if (clearButton) {
                 clearButton.addEventListener('click', () => {
-                    this.selectionManager.clearAllSelections();
-                    this.datamap.refreshSelection();
+                    this.datamap.clearSelections();
                     this.renderGroupsList();
                 });
             }
@@ -217,15 +218,11 @@ class SelectionControl {
 
         // Group input and save button
         if (this.options.showGroups) {
-            const groupInput = document.getElementById('group-name-input');
-            const saveButton = document.getElementById('save-group-btn');
+            const groupInput = document.getElementById(`group-name-input${this.idSuffix}`);
+            const saveButton = document.getElementById(`save-group-btn${this.idSuffix}`);
 
             if (groupInput && saveButton) {
-                groupInput.addEventListener('input', () => {
-                    const hasSelection = this.selectionManager.getSelectedIndices().size > 0;
-                    const hasName = groupInput.value.trim().length > 0;
-                    saveButton.disabled = !(hasSelection && hasName);
-                });
+                groupInput.addEventListener('input', () => this.updateSaveButtonState());
 
                 groupInput.addEventListener('keypress', (e) => {
                     if (e.key === 'Enter' && !saveButton.disabled) {
@@ -239,7 +236,7 @@ class SelectionControl {
             }
 
             // Delegate events for group actions
-            const groupsList = document.getElementById('selection-groups-list');
+            const groupsList = document.getElementById(`selection-groups-list${this.idSuffix}`);
             if (groupsList) {
                 groupsList.addEventListener('click', (e) => {
                     const loadButton = e.target.closest('.load-button');
@@ -258,7 +255,7 @@ class SelectionControl {
     }
 
     saveGroup() {
-        const groupInput = document.getElementById('group-name-input');
+        const groupInput = document.getElementById(`group-name-input${this.idSuffix}`);
         if (!groupInput) return;
 
         const groupName = groupInput.value.trim();
@@ -284,14 +281,16 @@ class SelectionControl {
 
         this.selectionManager.saveSelectionAsGroup(groupName);
         groupInput.value = '';
+        this.updateSaveButtonState();
         this.renderGroupsList();
     }
 
     loadGroup(groupName) {
         if (this.selectionManager.loadSelectionGroup(groupName)) {
-            // Update the datamap visualization
-            const indices = Array.from(this.selectionManager.getSelectedIndices());
-            this.datamap.addSelection(indices, `group-${groupName}`);
+            // The group replaces any selection, whatever the selection mode.
+            this.datamap.addSelection(
+                this.selectionManager.getGroupIndices(groupName), `group-${groupName}`, { mode: 'replace' }
+            );
             this.renderGroupsList();
         }
     }
@@ -299,7 +298,7 @@ class SelectionControl {
     deleteGroup(groupName) {
         if (confirm(`Delete group "${groupName}"?`)) {
             this.selectionManager.deleteSelectionGroup(groupName);
-            if (this.selectionManager.activeGroup === groupName) {
+            if (this.selectionManager.hasItem(`group-${groupName}`)) {
                 this.datamap.removeSelection(`group-${groupName}`);
             }
             this.renderGroupsList();
@@ -308,8 +307,8 @@ class SelectionControl {
 
     // Allow external updates (e.g., when selection changes)
     updateSaveButtonState() {
-        const saveButton = document.getElementById('save-group-btn');
-        const groupInput = document.getElementById('group-name-input');
+        const saveButton = document.getElementById(`save-group-btn${this.idSuffix}`);
+        const groupInput = document.getElementById(`group-name-input${this.idSuffix}`);
         if (saveButton && groupInput) {
             const hasSelection = this.selectionManager.getSelectedIndices().size > 0;
             const hasName = groupInput.value.trim().length > 0;

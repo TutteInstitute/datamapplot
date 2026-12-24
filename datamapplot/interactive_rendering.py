@@ -83,26 +83,33 @@ from datamapplot.interactive_helpers import (
     render_and_encode_all_density_tiles,
 )
 from datamapplot.widget_helpers import (
-    WidgetConfig,
-    VALID_LOCATIONS,
-    create_widget_from_config,
-    font_families_from_widgets,
-    load_widget_config_from_json,
-    validate_widget_layout,
-    merge_widget_configs,
-    widgets_from_legacy_params,
-    group_widgets_by_location,
-    get_drawer_enabled,
-    update_drawer_enabled_for_handlers,
-    collect_widget_dependencies,
-    legacy_widget_flags_from_widgets,
+    as_widget_list,
+    assign_widget_ids,
     collect_widget_data,
+    collect_widget_dependencies,
     encode_widget_data,
+    font_families_from_widgets,
+    get_drawer_enabled,
+    group_widgets_by_location,
+    legacy_widget_flags_from_widgets,
+    prepare_widgets,
+    resolve_widget_layout,
+    update_drawer_enabled_for_handlers,
+    widgets_from_layout,
+    widgets_from_legacy_params,
 )
 from datamapplot.widgets import (
     ColormapSelectorWidget,
+    HistogramWidget,
+    LegendWidget,
     LogoWidget,
+    SearchWidget,
+    SelectionWidget,
+    TitleWidget,
+    TopicTreeWidget,
+    VALID_LOCATIONS,
     WidgetBase,
+    WidgetContext,
 )
 
 try:
@@ -248,20 +255,62 @@ def _caller_stacklevel():
     return level
 
 
-def _collect_handler_widgets(selection_handler):
-    """Return a flat list of widgets owned by the given selection handler(s)."""
-    widgets = []
-    if selection_handler is None:
-        return widgets
-    handlers = (
-        selection_handler
-        if isinstance(selection_handler, (list, tuple))
-        else [selection_handler]
-    )
-    for handler in handlers:
-        if hasattr(handler, "widgets"):
-            widgets.extend(handler.widgets)
-    return widgets
+def _collect_handler_widgets(selection_handlers):
+    """Return a flat list of widgets owned by the given selection handlers."""
+    return [
+        widget
+        for handler in selection_handlers or []
+        for widget in getattr(handler, "widgets", [])
+    ]
+
+
+# Legacy parameters that are replaced by a widget. With `widgets` (or a layout,
+# or a preset), nothing is created from them.
+_LEGACY_WIDGET_PARAMS = {
+    "title": TitleWidget,
+    "sub_title": TitleWidget,
+    "logo": LogoWidget,
+    "enable_search": SearchWidget,
+    "search_field": SearchWidget,
+    "enable_topic_tree": TopicTreeWidget,
+    "topic_tree_kwds": TopicTreeWidget,
+    "histogram_data": HistogramWidget,
+    "colormaps": ColormapSelectorWidget,
+    "colormap_rawdata": ColormapSelectorWidget,
+}
+
+
+def _warn_dropped_params(params, defaults, widgets, layout_widgets):
+    """Warn about legacy parameters that have no effect next to widgets."""
+
+    def is_dropped(name):
+        value, widget_class = params[name], _LEGACY_WIDGET_PARAMS[name]
+        if name.startswith("enable_"):
+            # Harmless if there is such a widget anyway.
+            return bool(value) and not any(
+                isinstance(widget, widget_class) for widget in widgets + layout_widgets
+            )
+        if name == "title":
+            # Also the title of the page, so it makes sense next to a widget.
+            return value is not None and not any(
+                isinstance(widget, widget_class) for widget in widgets
+            )
+        if value is None or name not in defaults:
+            return value is not None
+        return value != defaults[name]
+
+    dropped = [name for name in _LEGACY_WIDGET_PARAMS if is_dropped(name)]
+    if dropped:
+        advice = ", ".join(
+            dict.fromkeys(_LEGACY_WIDGET_PARAMS[name].__name__ for name in dropped)
+        )
+        warnings.warn(
+            f"Ignoring {', '.join(dropped)}: with widgets, widget_layout or "
+            "default_widget_config, only the widgets given there are shown. "
+            f"Add {advice} to widgets instead.",
+            UserWarning,
+            stacklevel=_caller_stacklevel(),
+        )
 
 
 def _get_jinja_env():
@@ -1087,6 +1136,25 @@ def render_html(
         An interactive figure with hover, pan, and zoom. This will display natively
         in a notebook, and can be saved to an HTML file via the `save` method.
     """
+    if widgets is not None:
+        widgets = as_widget_list(widgets)
+    if isinstance(selection_handler, SelectionHandlerBase):
+        selection_handler = [selection_handler]
+    elif isinstance(selection_handler, Iterable):
+        selection_handler = list(selection_handler)
+    given_params = {
+        "title": title,
+        "sub_title": sub_title,
+        "logo": logo,
+        "enable_search": enable_search,
+        "search_field": search_field,
+        "enable_topic_tree": enable_topic_tree,
+        "topic_tree_kwds": topic_tree_kwds,
+        "histogram_data": histogram_data,
+        "colormaps": colormaps,
+        "colormap_rawdata": colormap_rawdata,
+    }
+
     label_font_weights = validate_label_font_weights(
         label_font_weights, label_layers, label_dataframe, label_font_weight_range
     )
@@ -1207,15 +1275,10 @@ def render_html(
         bin_data, index_data = None, None
 
     # Prepare colormap data
-    if widgets is not None and any(
-        isinstance(widget, ColormapSelectorWidget)
-        for widget in (widgets if isinstance(widgets, list) else [widgets])
-    ):
-        colormap_widget = [
-            widget
-            for widget in (widgets if isinstance(widgets, list) else [widgets])
-            if isinstance(widget, ColormapSelectorWidget)
-        ][0]
+    colormap_widget = next(
+        (w for w in widgets or [] if isinstance(w, ColormapSelectorWidget)), None
+    )
+    if colormap_widget is not None:
         # If a ColormapSelectorWidget is present, we assume the user is handling colormap data themselves
         (
             color_metadata,
@@ -1400,6 +1463,7 @@ def render_html(
     widget_css = ""
     widget_js = ""
     encoded_widget_data = {}  # Initialize for both paths
+    hidden_widget_ids = []
     widget_js_deps = set()
     widget_css_deps = set()
 
@@ -1407,37 +1471,19 @@ def render_html(
     logo = prepare_logo(logo, offline_mode)
 
     if use_widget_system:
-        # Load default widget config from file if provided
-        default_config = None
-        if default_widget_config is not None:
-            if isinstance(default_widget_config, (str, Path)):
-                default_config = load_widget_config_from_json(default_widget_config)
-            elif isinstance(default_widget_config, dict):
-                default_config = validate_widget_layout(default_widget_config)
-
-        # Validate user widget layout if provided
-        user_layout = None
-        if widget_layout is not None:
-            user_layout = validate_widget_layout(widget_layout)
-
-        # Merge configurations
-        merged_layout = merge_widget_configs(default_config, user_layout)
+        merged_layout = resolve_widget_layout(default_widget_config, widget_layout)
 
         # Collect widgets - either from explicit widgets param or from legacy params
-        all_widgets = []
         if widgets is not None or len(merged_layout) > 0:
-            if isinstance(widgets, WidgetBase):
-                all_widgets = [widgets]
-            elif isinstance(widgets, Iterable):
-                all_widgets = list(widgets)
-
-            existing_widget_ids = {w.widget_id for w in all_widgets}
-            all_widgets += [
-                create_widget_from_config(widget_id, widget_config)
-                for widget_id, widget_config in merged_layout.items()
-                if widget_id not in existing_widget_ids
-                and not widget_config._positional_only
-            ]
+            all_widgets = list(widgets or [])
+            layout_widgets = widgets_from_layout(merged_layout, all_widgets)
+            _warn_dropped_params(
+                given_params,
+                {"search_field": "hover_text", "topic_tree_kwds": {}},
+                all_widgets,
+                layout_widgets,
+            )
+            all_widgets += layout_widgets
         else:
             # Convert legacy parameters to widgets
             all_widgets = widgets_from_legacy_params(
@@ -1479,6 +1525,8 @@ def render_html(
                 if scheme == "file" or (offline_mode and scheme in ("http", "https")):
                     widget.logo = url_to_base64_img(widget.logo)
 
+        assign_widget_ids(all_widgets)
+
         # Group widgets by location, applying layout overrides
         widgets_by_location = group_widgets_by_location(all_widgets, merged_layout)
 
@@ -1490,9 +1538,25 @@ def render_html(
             drawer_enabled, selection_handler
         )
 
+        prepared_widget_data = prepare_widgets(
+            all_widgets,
+            WidgetContext(
+                metadata=hover_data, labels=label_dataframe, points=point_data
+            ),
+        )
+        # Handlers show and hide their own panels.
+        hidden_widget_ids = [
+            widget.widget_id
+            for widget in all_widgets
+            if not widget.visible and not isinstance(widget, SelectionWidget)
+        ]
+
         # Collect widget CSS and JS. Each widget's script is isolated, so one
         # failing widget is reported without stopping the others.
-        for widget in all_widgets:
+        # The legend goes first, as the colormap selector fills it in.
+        for widget in sorted(
+            all_widgets, key=lambda widget: not isinstance(widget, LegendWidget)
+        ):
             if widget.css:
                 widget_css += widget.css + "\n"
             script = (widget.javascript or "") + (
@@ -1523,6 +1587,8 @@ def render_html(
         # Collect and encode widget data for template
         raw_widget_data = collect_widget_data(all_widgets)
         encoded_widget_data = encode_widget_data(raw_widget_data, len(point_data))
+        if prepared_widget_data:
+            encoded_widget_data["widgets"] = prepared_widget_data
         other_font_families = font_families_from_widgets(all_widgets)
     else:
         other_font_families = []
@@ -1606,7 +1672,11 @@ def render_html(
     # injected into ``all_widgets`` above so they are rendered inside the
     # correct drawer / stack containers by the template.
     custom_html, custom_js, custom_css, _handler_widgets = prepare_selection_handler(
-        selection_handler, custom_html, custom_js, custom_css
+        selection_handler,
+        custom_html,
+        custom_js,
+        custom_css,
+        WidgetContext(metadata=hover_data, labels=label_dataframe, points=point_data),
     )
 
     html_str = template.render(
@@ -1732,6 +1802,7 @@ def render_html(
         darkmode=darkmode,
         widget_theme_vars=widget_theme_vars,
         widget_data=encoded_widget_data,
+        hidden_widget_ids=hidden_widget_ids,
         loading_image=LOADING_IMAGE,
         **dependencies_ctx,
     )

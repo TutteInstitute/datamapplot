@@ -1,8 +1,10 @@
 from datamapplot.create_plots import create_plot, create_interactive_plot
 from datamapplot.plot_rendering import render_plot
 from datamapplot.interactive_rendering import render_html
+from datamapplot.fields import Field
 from datamapplot.widgets import (
     WidgetBase,
+    WidgetContext,
     TitleWidget,
     SearchWidget,
     TopicTreeWidget,
@@ -50,7 +52,9 @@ __all__ = [
     "render_plot",
     "render_html",
     # Widget classes
+    "Field",
     "WidgetBase",
+    "WidgetContext",
     "TitleWidget",
     "SearchWidget",
     "TopicTreeWidget",
@@ -61,6 +65,8 @@ __all__ = [
     "SelectionControlWidget",
     "LayerToggleWidget",
     "MiniMapWidget",
+    "RESTSearchWidget",
+    "AnnotationWidget",
     # Widget helpers
     "WidgetConfig",
     "VALID_LOCATIONS",

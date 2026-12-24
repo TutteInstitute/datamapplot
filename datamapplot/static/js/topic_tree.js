@@ -67,7 +67,8 @@ class TopicTree {
         this.topicTreeContainer.appendChild(this.header);
 
         this.topicTreeBody = document.createElement('div');
-        this.topicTreeBody.id = 'topic-tree-body';
+        this.topicTreeBody.id = `topic-tree-body${options.idSuffix || ''}`;
+        this.topicTreeBody.classList.add('topic-tree-body');
         this.topicTreeBody.style.maxWidth = this.maxWidth;
         this.topicTreeBody.style.maxHeight = this.maxHeight;
         this.topicTreeBody.innerHTML = this.buildTreeHtml(buttons, icon);
@@ -119,7 +120,7 @@ class TopicTree {
                             <span class="${label.lowest_layer ? 'bullet' : 'caret'} ${label.id.endsWith('-1') ? 'unlabeled' : ''}" data-element-id="${label.id}" style="color: rgb(${label.r}, ${label.g}, ${label.b});">
                             </span>${buttons ? formatTopicTreeButtonHtml(icon, label.id) : ''}
                             <span class="topic-tree-label" data-bounds="${JSON.stringify(label.bounds)}" data-label-id="${label.id}">
-                                ${label.label || label.id}
+                                ${escapeHtml(label.label || label.id)}
                             </span>
                             ${this.buildTreeHtml(buttons, icon, label.id)}
                         </li>
@@ -134,7 +135,7 @@ class TopicTree {
                         <span class="${label.lowest_layer ? 'bullet' : 'caret'} ${label.id.endsWith('-1') ? 'unlabeled' : ''}" data-element-id="${label.id}">
                         </span>${buttons ? formatTopicTreeButtonHtml(icon, label.id) : ''}
                         <span class="topic-tree-label" data-bounds="${JSON.stringify(label.bounds)}" data-label-id="${label.id}">
-                            ${label.label || label.id}
+                            ${escapeHtml(label.label || label.id)}
                         </span>
                         ${this.buildTreeHtml(buttons, icon, label.id)}
                     </li>
@@ -164,12 +165,7 @@ class TopicTree {
             zoom: zoomLevel,
             transitionDuration: 1000,
         };
-        this.datamap.deckgl.setProps({
-            initialViewState: { ...viewState },
-        });
-        // Notify all view-state listeners — deck.gl does not fire
-        // onViewStateChange for programmatic initialViewState updates.
-        this.datamap.notifyViewStateChange(viewState);
+        this.datamap.setViewState(viewState);
     }
 
     initializeSpanCache() {
@@ -240,9 +236,10 @@ class TopicTree {
     }
 
     setupExpandAllHandler() {
+        const container = this.container;
         this.expandAllBtn.addEventListener('click', function () {
             const isExpanded = this.dataset.expanded === 'true';
-            const carets = document.querySelectorAll('.caret');
+            const carets = container.querySelectorAll('.caret');
 
             carets.forEach(caret => {
                 const nestedList = getNextSibling(caret, '.nested');
@@ -281,6 +278,7 @@ class TopicTree {
     }
 
     setupShowHideHandler() {
+        const container = this.container;
         const topicTreeBody = this.topicTreeBody;
         const header = this.header;
         const heading = this.heading;
@@ -298,7 +296,7 @@ class TopicTree {
             } else {
                 topicTreeBody.style.overflowX = 'hidden';
                 if (resizeHandle) resizeHandle.classList.add('hidden');
-                const carets = document.querySelectorAll('.caret');
+                const carets = container.querySelectorAll('.caret');
                 carets.forEach(caret => {
                     const nestedList = getNextSibling(caret, '.nested');
                     // Collapse all

@@ -365,22 +365,17 @@ function loadMetaData() {
       datamap.addMetaData(hoverData, {
         tooltipFunction: {{ get_tooltip }},
         onClickFunction: {{ on_click if on_click else "null" }},
-        searchField: "{{ search_field }}",
+        searchField: {{ search_field|tojson }},
       });
 
-      const searchItem = document.getElementById(searchItemId);
-      if (searchItem) {
-        searchItem.addEventListener("input", debounce(event => datamap.searchText(event.target.value)));
-      }
-      const filterLabelsCheckbox = document.getElementById("filter-labels-checkbox");
-      if (filterLabelsCheckbox) {
-        filterLabelsCheckbox.checked = false;
-        filterLabelsCheckbox.addEventListener("change", event => {
-          datamap.filterLabelsOnSearch = event.target.checked;
-          datamap.searchText(searchItem ? searchItem.value : "");
-        });
-      }
-      
+      // For the legacy layout, or custom HTML with a search box of its own;
+      // search widgets connect themselves.
+      datamap.connectSearch({
+        inputId: searchItemId,
+        checkboxId: "filter-labels-checkbox",
+        field: {{ search_field|tojson }},
+      });
+
       markDataLoaded('meta-data-progress');
     }
   };
@@ -437,7 +432,7 @@ function loadHistogramData() {
     if (chartSelectedIndices === null) {
       datamap.removeSelection(histogramItemId);
     } else {
-      datamap.addSelection(chartSelectedIndices, histogramItemId);
+      datamap.addSelection(chartSelectedIndices, histogramItemId, { mode: 'replace' });
     }
   };
 

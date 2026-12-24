@@ -4,7 +4,7 @@
     width: fit-content;
 }
 
-#topic-tree-body {
+.topic-tree-body {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -15,7 +15,7 @@
 }
 
 /* Add some padding to prevent scroll bar from overlapping content */
-#topic-tree-body > .nested {
+.topic-tree-body > .nested {
     display: block;
     padding-right: 10px;
 }
@@ -66,14 +66,14 @@
     width: 8px;
 }
 
-#topic-tree-body::-webkit-scrollbar-track {
+.topic-tree-body::-webkit-scrollbar-track {
     background: transparent;
 }
-#topic-tree-body::-webkit-scrollbar-thumb {
+.topic-tree-body::-webkit-scrollbar-thumb {
     background: var(--dmp-hover-background);
     border-radius: 4px;
 }
-#topic-tree-body::-webkit-scrollbar-thumb:hover {
+.topic-tree-body::-webkit-scrollbar-thumb:hover {
     background: var(--dmp-text-muted-color);
 }
 
@@ -119,7 +119,7 @@
     content: "\25CB";
 }
 
-#topic-tree-body li {
+.topic-tree-body li {
     list-style-type: none;
     margin: 5px 0;
 }
