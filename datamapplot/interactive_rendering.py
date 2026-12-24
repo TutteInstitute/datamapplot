@@ -566,6 +566,7 @@ def render_html(
     density_overview_n_jobs=None,
     label_font_weights=None,
     label_font_weight_range=None,
+    extra_js_dependencies=None,
 ):
     """Given data about points, and data about labels, render to an HTML file
     using Deck.GL to provide an interactive plot that can be zoomed, panned
@@ -952,6 +953,13 @@ def render_html(
 
     cdn_url: str (optional, default="unpkg.com")
         The URL of the CDN to use for fetching JavaScript dependencies.
+
+    extra_js_dependencies: str or sequence of str (optional, default=None)
+        Additional JavaScript dependency URLs for custom HTML or JavaScript,
+        in the order they should be loaded. In online mode these are loaded as
+        script tags. In offline mode they must be present in the JavaScript
+        cache; use ``dmp_offline_cache --js_urls URL1 URL2`` while online to
+        cache them alongside the standard dependencies.
 
     offline_mode: bool (optional, default=False)
         Whether to use offline mode for embedding data and fonts in the HTML template. If True,
@@ -1546,6 +1554,7 @@ def render_html(
             enable_colormap_selector,
             selection_handler,
             cdn_url=cdn_url,
+            extra_js_dependencies=extra_js_dependencies,
         ),
         "css_dependency_urls": get_css_dependency_urls(
             selection_handler,
