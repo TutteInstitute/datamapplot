@@ -127,10 +127,10 @@ how its metadata compares with all points. This is what
 
     ClusterSummaryWidget(fields=["year", "kind"], n_terms=10, text_field="abstract")
 
-* **Data:** the labels already list the points of each cluster. The words that set a cluster
-  apart are best computed in Python, in ``prepare``.
-* **Builds on:** the statistics of :class:`~datamapplot.Statistics`. Labels would have to
-  respond to clicks, which they do not at present.
+* **Data:** none. The labels already list the points of each cluster.
+* **Builds on:** :class:`~datamapplot.CompareSelection`, which finds what sets points apart
+  that readers have selected. Labels would have to respond to clicks, which they do not at
+  present.
 * **Open question:** with several layers of labels, whether the panel should offer the
   clusters above and below.
 
@@ -252,7 +252,8 @@ where their metadata differs.
 
 * **Data:** none.
 * **Builds on:** the groups of :class:`~datamapplot.SelectionControlWidget`, and the charts of
-  :class:`~datamapplot.Histogram`.
+  :class:`~datamapplot.Histogram`. :class:`~datamapplot.CompareSelection` already compares a
+  selection with one group at a time.
 
 Time Animation
 ~~~~~~~~~~~~~~

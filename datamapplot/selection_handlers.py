@@ -5,7 +5,7 @@ import re
 import string
 
 from datamapplot.config import ConfigManager
-from datamapplot.fields import Field
+from datamapplot.fields import Field, filter_field
 from datamapplot.widgets import _point_indices, normalize_location, SelectionWidget
 
 
@@ -2354,6 +2354,260 @@ const statsCallback = handlerTools.withMetaData(selectedPoints => {{
     @property
     def html(self):
         return ""
+
+
+_REFERENCES = {
+    "nearby": "Nearby points",
+    "all": "All other points",
+    "groups": "Saved groups",
+}
+
+
+class CompareSelection(SelectionHandlerBase):
+    """A selection handler that shows what sets the selected points apart from others.
+
+    It lists the words that more of the selected points have, and the metadata that
+    differs: categories with a larger share, and numbers and dates that tend to be
+    larger or smaller. Below, there are the points that are most and least typical for
+    the selection. What may well be due to chance is left out, so that there may be
+    nothing to show, in particular for few points.
+
+    Readers can click on a word or a category to select only the points that have it, and
+    on one of the examples to see where it is.
+
+    Parameters
+    ----------
+    compare_to : str, list or dict, optional
+        What to compare the selected points with:
+
+        - "nearby": the points around them, which tells why a cluster is separate from
+          the next
+        - "all": all other points
+        - "groups": each of the groups that readers have saved, or that
+          :class:`~datamapplot.SelectionControlWidget` has
+
+        With several of them, readers can choose; the first one is used at first. A
+        dictionary gives the name to show for each. In it, there can also be points of
+        your own, as indices or a boolean mask: ``{"Around": "nearby", "Before 2000":
+        years < 2000}``. Default is ``["nearby", "all"]``.
+
+    text : str, Field or None, optional
+        The metadata column with the text to take words from; None for no words. Default
+        is "hover_text", if the plot has it.
+
+    fields : list of str or Field, or None, optional
+        The metadata columns to compare. Default is None: all columns of numbers, dates
+        and categories. With an empty list, there are none.
+
+    n_words : int, optional
+        The number of words to list. Default is 10.
+
+    n_values : int, optional
+        The number of categories, numbers and dates to list. Default is 6.
+
+    n_examples : int, optional
+        The number of points to list that are most typical, and least typical. Default
+        is 3.
+
+    example_field : str, Field or None, optional
+        The metadata column to show for these points, such as a title. Default is None
+        (the text).
+
+    n_nearby : int or None, optional
+        The number of nearby points to compare with. Default is None: as many as are
+        selected, but at least 200.
+
+    max_points : int, optional
+        Of larger selections, and more points to compare with, a sample of this many is
+        used, to answer quickly. The shares are estimates then. Default is 5000.
+
+    stop_words : list, optional
+        Words to leave out. Default is the English stop words from scikit-learn; with an
+        empty list, no words are left out.
+
+    title : str, optional
+        The title of the panel. Default is "What Sets These Apart".
+
+    location : str, optional
+        The location of the panel on the page. Default is "top-right".
+
+    order : int, optional
+        The stacking order within the location. Default is 50.
+
+    width : int, optional
+        The width of the panel in pixels. Default is 350.
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
+        In turn, other handlers can respond to a click on a word or a category
+        with the key ``"compare-selection"``.
+
+    **kwargs
+        Additional keyword arguments to pass to the SelectionHandlerBase constructor.
+    """
+
+    @cfg.complete(unconfigurable={"self", "width"})
+    def __init__(
+        self,
+        compare_to=("nearby", "all"),
+        text="hover_text",
+        fields=None,
+        n_words=10,
+        n_values=6,
+        n_examples=3,
+        example_field=None,
+        n_nearby=None,
+        max_points=5000,
+        stop_words=None,
+        title="What Sets These Apart",
+        location="top-right",
+        order=50,
+        width=350,
+        other_triggers=None,
+        **kwargs,
+    ):
+        self._fields = _as_fields(fields)
+        super().__init__(
+            location=location,
+            order=order,
+            dependencies=_format_dependencies(self._fields),
+            **kwargs,
+        )
+        if isinstance(compare_to, str):
+            compare_to = [compare_to]
+        if not isinstance(compare_to, dict):
+            compare_to = {_REFERENCES.get(item, item): item for item in compare_to}
+        if not compare_to:
+            raise ValueError("compare_to is empty")
+        for item in compare_to.values():
+            if isinstance(item, str) and item not in _REFERENCES:
+                raise ValueError(
+                    f"Cannot compare to {item!r}. It must be one of "
+                    f"{', '.join(map(repr, _REFERENCES))}, or points: "
+                    "{'name': indices or mask}"
+                )
+        for name, value, minimum in [
+            ("n_words", n_words, 0),
+            ("n_values", n_values, 0),
+            ("n_examples", n_examples, 0),
+            ("n_nearby", n_nearby, 5),
+            ("max_points", max_points, 5),
+        ]:
+            if value is not None and value < minimum:
+                raise ValueError(f"{name} must be at least {minimum}, not {value}")
+        self.compare_to = compare_to
+        self.text = None if text is None else Field.of(text).name
+        self.fields = fields
+        self.n_words = n_words
+        self.n_values = n_values
+        self.n_examples = n_examples
+        self.example_field = (
+            None if example_field is None else Field.of(example_field).name
+        )
+        self.n_nearby = n_nearby
+        self.max_points = max_points
+        self.stop_words = _word_list(stop_words)
+        self.width = width
+        self.other_triggers = other_triggers
+        self._page_options = {}
+
+        self._widgets = [
+            SelectionWidget(
+                resizable=self.resizable,
+                widget_id="compare-selection",
+                title=title,
+                location=self.location,
+                order=self.order,
+                width=self.width,
+                max_height="60vh",
+                dependencies=["js:compare_selection", "css:compare_selection"],
+            )
+        ]
+
+    def prepare(self, context):
+        metadata = context.metadata
+        text = self.text
+        if text == "hover_text" and text not in metadata.columns:
+            text = None
+        for column in (text, self.example_field):
+            if column is not None:
+                Field(column).resolve(metadata)
+        example = self.example_field or text
+
+        if self._fields is None:
+            columns = [Field(name) for name in metadata.columns if name != text]
+            fields = [
+                field
+                for field in _resolve(columns, context)
+                if field.kind != "text" and field.name != example
+            ]
+        else:
+            fields = _resolve(self._fields, context)
+            for field in fields:
+                if field.kind == "text":
+                    raise ValueError(
+                        f"The column {field.name!r} has texts, which are different for "
+                        "most points. Use it as text=, or if it has categories, give "
+                        f"Field({field.name!r}, kind='category')"
+                    )
+        if text is None and not fields:
+            raise ValueError(
+                "CompareSelection has nothing to compare: the plot has no hover_text, "
+                "and no columns of numbers, dates or categories in extra_point_data"
+            )
+
+        page_fields = []
+        for field in fields:
+            if field.kind == "category":
+                page_fields.append(field.to_dict())
+            else:
+                # With the values, if those in the metadata are of another kind
+                described = filter_field(field, metadata)
+                page_fields.append(
+                    {
+                        name: described[name]
+                        for name in (*field.to_dict(), "point_values")
+                        if name in described
+                    }
+                )
+        references = []
+        for label, item in self.compare_to.items():
+            if isinstance(item, str):
+                references.append({"kind": item, "label": str(label)})
+            else:
+                points = _point_indices(item, context.n_points, f"{label!r}")
+                references.append(
+                    {"kind": "points", "label": str(label), "points": points}
+                )
+        self._page_options = {
+            "compareTo": references,
+            "text": None if text is None else str(text),
+            "example": None if example is None else str(example),
+            "fields": page_fields,
+        }
+
+    @property
+    def javascript(self):
+        widget = self._widgets[0]
+        options = {
+            "id": widget.widget_id,
+            "nWords": self.n_words,
+            "nValues": self.n_values,
+            "nExamples": self.n_examples,
+            "nNearby": self.n_nearby,
+            "maxPoints": self.max_points,
+            "stopWords": self.stop_words,
+            **self._page_options,
+        }
+        return f"""
+// CompareSelection handler
+const comparison = new SelectionComparison(
+    document.getElementById("{widget.get_container_id()}"), datamap, {_js(options)}
+);
+const comparisonCallback = debounce(handlerTools.withMetaData(points => comparison.update(points)), 100);
+
+{_add_handler("comparisonCallback", self.other_triggers)}"""
 
 
 _HISTOGRAM_MODES = (

@@ -1,4 +1,4 @@
-"""A page for testing the filters, the details of points, and stories.
+"""A page for testing filters, the details of points, stories and comparisons.
 
 It has the data of ``widget_behaviour.py``. The Playwright spec
 ``tests/widget_behaviour.spec.ts`` runs the checks of ``explore_checks.js`` in it.
@@ -106,6 +106,26 @@ def build_page(output_dir=".", **kwargs):
                 share_link=True,
             ),
             datamapplot.StoryWidget(share_link=True, location="drawer-left"),
+        ],
+        selection_handler=[
+            datamapplot.CompareSelection(
+                {
+                    "Nearby": "nearby",
+                    "All": "all",
+                    INJECTION: cluster == 1,
+                    "": "groups",
+                },
+                text="kind",
+                fields=[
+                    Field("score", label="Score"),
+                    Field("time", label="Time", kind="date"),
+                    Field("level", label="Level", kind="category"),
+                    "empty",
+                ],
+                example_field="hover_text",
+                location="drawer-right",
+            ),
+            datamapplot.CompareSelection(text=None, n_nearby=5, max_points=50),
         ],
         **kwargs,
     )
