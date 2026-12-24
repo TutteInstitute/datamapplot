@@ -239,8 +239,9 @@ class WidgetBase:
         bottom right corner. Default is False.
 
     dependencies : list, optional
-        A list of URLs for external dependencies required by the widget.
-        Default is an empty list.
+        The addresses of scripts and style sheets (ending in ".css") that the
+        widget needs. They are loaded in this order, before the widget's own
+        JavaScript runs. Default is an empty list.
 
     **kwargs
         Additional keyword arguments for subclass customization.
@@ -1882,12 +1883,14 @@ class LayerToggleWidget(WidgetBase):
         'edges', 'points', 'density_heatmap', 'labels' or 'boundaries'. A
         dictionary gives the name to show for each: ``{"points": "Papers"}``.
         Items of a list may also be dictionaries, with:
+
         - 'id': str - One of the names above, or the id of the layer in
           JavaScript, e.g. 'dataPointLayer'
         - 'label': str, optional - Display name for the layer
         - 'visible': bool, optional - Initial visibility
         - 'opacity': float, optional - Initial opacity (0.0-1.0)
         - 'show_opacity': bool, optional - Whether it has an opacity slider
+
         Visibility and opacity stay as they are in the plot if not given.
         Default: all layers that the plot has.
 

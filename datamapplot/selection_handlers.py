@@ -294,6 +294,19 @@ class DisplaySample(SelectionHandlerBase):
     zoom_on_click : bool, optional
         Whether clicking on an item moves the map to its point. Default is False.
 
+    location : str, optional
+        The location of the container on the page. Default is "drawer-right".
+
+    order : int, optional
+        The stacking order within the location. Default is 10.
+
+    cdn_url : str, optional
+        Where to load the libraries it needs from. Default is "unpkg.com".
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
+
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
 
@@ -484,6 +497,20 @@ class WordCloud(SelectionHandlerBase):
     field : str or Field, optional
         The metadata column with the text to take words from. Default is
         "hover_text".
+
+    use_idf : bool, optional
+        Whether words that occur in few of all texts count for more. Default is
+        False.
+
+    order : int, optional
+        The stacking order within the location. Default is 50.
+
+    cdn_url : str, optional
+        Where to load the libraries it needs from. Default is "unpkg.com".
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
 
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
@@ -728,6 +755,16 @@ class CohereSummary(SelectionHandlerBase):
     location : str, optional
         The location of the summary container on the page. Default is "top-right".
         Should be one of "top-left", "top-right", "bottom-left", or "bottom-right".
+
+    order : int, optional
+        The stacking order within the location. Default is 50.
+
+    cdn_url : str, optional
+        Where to load the libraries it needs from. Default is "unpkg.com".
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
 
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
@@ -1334,6 +1371,16 @@ class TagSelection(SelectionHandlerBase):
     allow_import : bool, optional
         Whether to show a button for loading tags from a saved file. They are
         added to those there are. Default is False.
+
+    order : int, optional
+        The stacking order within the location. Default is 50.
+
+    width : int, optional
+        The width of the tag container in pixels. Default is 308.
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
     """
 
     def __init__(
@@ -1599,6 +1646,13 @@ class DataTable(SelectionHandlerBase):
     width : int, optional
         The width of the table container in pixels, when in a corner. In a drawer,
         the table is as wide as the drawer. Default is 700.
+
+    cdn_url : str, optional
+        Where to load the libraries it needs from. Default is "unpkg.com".
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
 
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
@@ -1936,6 +1990,10 @@ class ExportSelection(SelectionHandlerBase):
         The metadata columns to export, instead of all or none of them. The label
         of a :class:`~datamapplot.Field` is used as the heading. Default is None.
 
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
+
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
     """
@@ -2101,6 +2159,10 @@ class Statistics(SelectionHandlerBase):
 
     width : int, optional
         The width of the statistics container in pixels. Default is 350.
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
 
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
@@ -2364,6 +2426,13 @@ class Histogram(SelectionHandlerBase):
 
     height : int, optional
         The height of the histogram chart in pixels. Default is 400.
+
+    cdn_url : str, optional
+        Where to load the libraries it needs from. Default is "unpkg.com".
+
+    other_triggers : list of str, optional
+        The keys of other selections that the handler responds to, besides the
+        lasso: ``"text-search"`` for the search box, for instance. Default is None.
 
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.

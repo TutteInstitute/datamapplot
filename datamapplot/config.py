@@ -126,6 +126,8 @@ class ConfigManager:
                 return fn(*bound_args.args, **(bound_args.kwargs | from_config))
 
             fn_with_config._gets_completed = True
+            # What help(), editors and the documentation show
+            fn_with_config.__signature__ = sig
             # fn_with_config.__name__ = fn.__name__
             fn_with_config.__doc__ = fn.__doc__
             # fn_with_config.__dict__ = fn.__dict__
