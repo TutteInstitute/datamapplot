@@ -242,7 +242,8 @@ handler panel:
     """
 
 Give your own panels the ``container-box`` class and they will get the shared
-panel look (background, blur, corners, padding and shadow) too.
+panel look (background, blur, corners, padding and shadow) too. There are more
+classes for headings, lists, buttons and so on; :doc:`custom_widgets` lists them.
 
 Widgets by Default
 ------------------
