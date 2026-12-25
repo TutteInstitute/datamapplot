@@ -82,6 +82,7 @@ from datamapplot.interactive_helpers import (
     prepare_hex_density_color_range,
     render_and_encode_all_density_tiles,
 )
+from datamapplot.fields import metadata_to_json
 from datamapplot.widget_helpers import (
     as_widget_list,
     assign_widget_ids,
@@ -1288,15 +1289,26 @@ def render_html(
             colormap_rawdata_resolved,
         ) = prepare_colormap_data(
             point_dataframe,
-            colormap_widget.colormap_rawdata,
-            colormap_widget.colormap_metadata,
-            colormap_widget.colormaps,
+            *colormap_widget.colormap_arguments(hover_data),
             colormap_widget.cluster_layer_colormaps,
             label_layers,
             cluster_colormap,
             noise_color,
         )
-        colormap_widget.colormap_metadata = color_metadata
+        if color_metadata is not None and any(
+            isinstance(w, LegendWidget) and w.range_selection for w in widgets
+        ):
+            # The values are not on the page yet, unless they are a metadata column
+            for colormap, values in zip(color_metadata[1:], colormap_rawdata_resolved):
+                if (
+                    "valueRange" in colormap
+                    and "categories" not in colormap
+                    and "metadataField" not in colormap
+                ):
+                    colormap["values"] = json.loads(
+                        next(metadata_to_json(pd.DataFrame({"values": values})))
+                    )["values"]
+        colormap_widget.page_colormaps = color_metadata
     else:
         (
             color_metadata,

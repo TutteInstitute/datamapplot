@@ -1,3 +1,6 @@
+/** Dates from Python have no time zone; browsers take those without a time as UTC. */
+const parseLegendDate = text => new Date(text.includes('T') ? text : `${text}T00:00:00`);
+
 class Colorbar {
     constructor(container, options = {}) {
         this.container = container;
@@ -10,7 +13,10 @@ class Colorbar {
             colormap: options.colormap || ['blue', 'red'],
             label: options.label || '',
             dateFormat: options.dateFormat || 'short',
-            integerData: options.integerData
+            integerData: options.integerData,
+            format: options.format || null,
+            // Called with the start and end of the selected values, or null
+            onSelectRange: options.onSelectRange || null
         };
 
         this.isDateScale = this.options.min instanceof Date ||
@@ -102,6 +108,8 @@ class Colorbar {
     }
 
     formatValue(value) {
+        const { format } = this.options;
+        if (format) return this.isDateScale ? d3.timeFormat(format)(value) : d3.format(format)(value);
         if (this.isDateScale) {
             const date = value instanceof Date ? value : new Date(value);
             if (this.options.dateFormat) {
@@ -195,6 +203,67 @@ class Colorbar {
         wrapper.appendChild(colorbar);
         wrapper.appendChild(tickContainer);
         this.container.appendChild(wrapper);
+        if (this.options.onSelectRange) this.setupRange(colorbar);
+    }
+
+    /** Let the reader select values by dragging along the colorbar. */
+    setupRange(colorbar) {
+        colorbar.classList.add('selectable');
+        colorbar.title = 'Drag to select a range, click to clear';
+        this.rangeBox = document.createElement('div');
+        this.rangeBox.className = 'colorbar-range';
+        this.rangeBox.hidden = true;
+        colorbar.appendChild(this.rangeBox);
+        this.rangeText = document.createElement('div');
+        this.rangeText.className = 'dmp-empty colorbar-range-text';
+        this.rangeText.textContent = 'All values';
+        this.container.appendChild(this.rangeText);
+
+        // 0 at the minimum, 1 at the maximum
+        const getPosition = event => {
+            const { top, height } = colorbar.getBoundingClientRect();
+            return Math.max(0, Math.min(1, 1 - (event.clientY - top) / height));
+        };
+        let start = null;
+        colorbar.addEventListener('pointerdown', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            colorbar.setPointerCapture(event.pointerId);
+            start = getPosition(event);
+            this.isDragged = false;
+        });
+        colorbar.addEventListener('pointermove', event => {
+            if (start === null) return;
+            const ends = [start, getPosition(event)].sort((a, b) => a - b);
+            if (ends[1] - ends[0] > 0.02) this.showRange(ends.map(end => this.min + end * (this.max - this.min)));
+        });
+        const finish = () => {
+            if (start === null) return;
+            start = null;
+            // A click, without a drag, clears the range
+            if (!this.isDragged) this.showRange(null);
+            this.options.onSelectRange(this.range);
+        };
+        colorbar.addEventListener('pointerup', finish);
+        colorbar.addEventListener('pointercancel', finish);
+    }
+
+    get min() { return Number(this.options.min); }
+    get max() { return Number(this.options.max); }
+
+    /** Mark a range of values (dates as milliseconds), or none. */
+    showRange(range) {
+        if (!this.rangeBox) return;
+        this.range = range;
+        this.isDragged = range !== null;
+        this.rangeBox.hidden = range === null;
+        this.rangeText.textContent = range === null
+            ? 'All values'
+            : range.map(end => this.formatValue(this.isDateScale ? new Date(end) : end)).join(' – ');
+        if (range === null) return;
+        const [bottom, top] = range.map(end => 100 * (end - this.min) / (this.max - this.min));
+        this.rangeBox.style.bottom = `${bottom}%`;
+        this.rangeBox.style.height = `${top - bottom}%`;
     }
 }
 
@@ -217,7 +286,11 @@ class ColorLegend {
             colormap: options.colormap || { "High": "blue", "Low": "red" },
             // Codes in the color data are positions in this list, if given
             categories: options.categories || null,
-            label: options.label || ''
+            label: options.label || '',
+            counts: options.counts || {},
+            showCounts: options.showCounts || false,
+            sortBy: options.sortBy || null,
+            maxItems: options.maxItems || Infinity
         };
         this.datamap = datamap;
         this.colorData = colorData;
@@ -228,7 +301,11 @@ class ColorLegend {
     }
 
     render() {
-        for (const [label, color] of Object.entries(this.options.colormap)) {
+        const { counts, showCounts, sortBy, maxItems } = this.options;
+        const items = Object.entries(this.options.colormap);
+        if (sortBy === 'count') items.sort(([a], [b]) => (counts[b] || 0) - (counts[a] || 0));
+        if (sortBy === 'name') items.sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+        for (const [label, color] of items.slice(0, maxItems)) {
             const legendItem = document.createElement('div');
             legendItem.className = 'legend-item';
             legendItem.dataset.label = label;
@@ -244,29 +321,48 @@ class ColorLegend {
 
             legendItem.appendChild(colorBox);
             legendItem.appendChild(labelElement);
+            if (showCounts) {
+                const count = document.createElement('div');
+                count.className = 'legend-label dmp-muted legend-count';
+                count.textContent = (counts[label] || 0).toLocaleString();
+                legendItem.appendChild(count);
+            }
             this.container.appendChild(legendItem);
             this.legendItems.push(legendItem);
+        }
+        if (items.length > maxItems) {
+            const rest = document.createElement('div');
+            rest.className = 'dmp-empty legend-rest';
+            rest.textContent = `and ${(items.length - maxItems).toLocaleString()} more`;
+            this.container.appendChild(rest);
         }
         this.container.addEventListener('click', (event) => {
             const swatch = event.target.closest('.color-swatch-box');
             if (!swatch) return;
             const { label } = swatch.parentElement.dataset;
-            if (!this.selectedItems.delete(label)) {
-                this.selectedItems.add(label);
-            }
-            if (this.selectedItems.size > 0) {
-                const selectedIndices = [];
-                this.selectedItems.forEach((item) => {
-                    for (const i of this.getIndices(item)) selectedIndices.push(i);
-                });
-                this.datamap.addSelection(selectedIndices, "legend", { mode: 'replace' });
-            } else {
-                this.datamap.removeSelection("legend");
-            }
-            this.legendItems.forEach((item) => {
-                const isActive = this.selectedItems.size === 0 || this.selectedItems.has(item.dataset.label);
-                item.style.opacity = isActive ? 1 : 0.25;
-            });
+            const labels = new Set(this.selectedItems);
+            if (!labels.delete(label)) labels.add(label);
+            this.select([...labels]);
+        });
+    }
+
+    /** Select the points of some categories. */
+    select(labels) {
+        this.show(labels);
+        if (labels.length > 0) {
+            const selectedIndices = labels.flatMap(label => this.getIndices(label));
+            this.datamap.addSelection(selectedIndices, "legend", { mode: 'replace' });
+        } else {
+            this.datamap.removeSelection("legend");
+        }
+    }
+
+    /** Mark categories as selected. */
+    show(labels) {
+        this.selectedItems = new Set(labels);
+        this.legendItems.forEach((item) => {
+            const isActive = labels.length === 0 || this.selectedItems.has(item.dataset.label);
+            item.style.opacity = isActive ? 1 : 0.25;
         });
     }
 
@@ -280,7 +376,8 @@ class ColorLegend {
             return indices;
         }
         // Without codes, each category has a color of its own
-        const swatch = this.legendItems.find(item => item.dataset.label === label).children[0];
+        const swatch = document.createElement('div');
+        swatch.style.backgroundColor = this.options.colormap[label];
         const color = convertRGBtoObj(swatch.style.backgroundColor);
         const [r, g, b] = ['r', 'g', 'b'].map(c => this.colorData[`${this.colorField}_${c}`]);
         for (let i = 0; i < r.length; i++) {
@@ -294,12 +391,13 @@ class ColorLegend {
 
 class ColormapSelectorTool {
 
-    constructor(colorMaps, colorMapContainer, colorData, legendContainer, datamap, nColors = 5, idSuffix = '') {
+    constructor(colorMaps, colorMapContainer, colorData, legendContainer, datamap, nColors = 5, idSuffix = '', legendOptions = {}) {
         this.colorMaps = colorMaps;
         this.colorMapContainer = colorMapContainer;
         this.colorData = colorData;
         this.datamap = datamap;
         this.nColors = nColors;
+        this.legendOptions = legendOptions;
         // Without a legend widget, the legends are not shown anywhere
         this.legendContainer = legendContainer || document.createElement('div');
 
@@ -362,6 +460,9 @@ class ColormapSelectorTool {
         this.updateSelectedColorMap();
         this.populateColorMapOptions();
         this.populateLegends();
+        datamap.onSelectionChange(`legend${idSuffix}`, () => {
+            if (!datamap.dataSelectionManager.hasItem('legend')) this.clearOtherLegends(null);
+        });
 
         // Clean up measurement div
         document.body.removeChild(this.measureDiv);
@@ -414,7 +515,7 @@ class ColormapSelectorTool {
             this.legendContainer.style.display = 'none';
         } else {
             this.datamap.recolorPoints(this.colorData, colorMap.field);
-            if (((colorMap.kind === "categorical") && ((colorMap.colors.length <= 20) || colorMap.showLegend) && Object.hasOwn(colorMap, "colorMapping")) || (colorMap.kind === "continuous") || (colorMap.kind === "datetime")) {
+            if (this.hasCategoryLegend(colorMap) || (colorMap.kind === "continuous") || (colorMap.kind === "datetime")) {
                 this.legendContainer.style.display = 'block';
                 for (const key in this.legends) {
                     this.legends[key].style.display = 'none';
@@ -423,6 +524,66 @@ class ColormapSelectorTool {
             } else {
                 this.legendContainer.style.display = 'none';
             }
+        }
+    }
+
+    /** Whether there is a legend with the categories of a colormap: not for very many. */
+    hasCategoryLegend(colorMap) {
+        return colorMap.kind === "categorical" && Object.hasOwn(colorMap, "colorMapping")
+            && (colorMap.colors.length <= 20 || colorMap.showLegend || Boolean(this.legendOptions.maxItems));
+    }
+
+    /** Select the points whose value is in a range. */
+    selectRange(colorMap, range) {
+        if (range === null) {
+            this.datamap.removeSelection('legend');
+            return;
+        }
+        if (!this.values.has(colorMap)) {
+            const parse = colorMap.kind === 'datetime' ? text => Number(parseLegendDate(text)) : Number;
+            const values = colorMap.values ?? this.datamap.metaData[colorMap.metadataField];
+            this.values.set(colorMap, Array.from(values, value => value === null ? NaN : parse(value)));
+        }
+        const indices = [];
+        this.values.get(colorMap).forEach((value, i) => {
+            if (value >= range[0] && value <= range[1]) indices.push(i);
+        });
+        this.datamap.addSelection(indices, 'legend', { mode: 'replace' });
+    }
+
+    /** Called when the selection of a legend changes, as all of them share one. */
+    clearOtherLegends(field) {
+        for (const [key, control] of Object.entries(this.legendControls)) {
+            if (key === field) continue;
+            if (control instanceof Colorbar) control.showRange(null);
+            else control.show([]);
+        }
+    }
+
+    /** The colormap, and what is selected in its legend. */
+    getState() {
+        const { field } = this.selectedColorMap;
+        const control = this.legendControls[field];
+        return {
+            colormap: field,
+            range: control instanceof Colorbar ? control.range ?? null : null,
+            categories: control instanceof ColorLegend ? [...control.selectedItems] : [],
+        };
+    }
+
+    setState({ colormap = 'none', range = null, categories = [] } = {}) {
+        const colorMap = this.colorMaps.find(({ field }) => field === colormap);
+        if (!colorMap) return;
+        if (colorMap !== this.selectedColorMap) this.handleColorMapSelection(colorMap);
+        const control = this.legendControls[colormap];
+        this.clearOtherLegends(null);
+        if (control instanceof Colorbar && range) {
+            control.showRange(range);
+            this.selectRange(colorMap, range);
+        } else if (control instanceof ColorLegend && categories.length > 0) {
+            control.select(categories);
+        } else {
+            this.datamap.removeSelection('legend');
         }
     }
 
@@ -443,6 +604,9 @@ class ColormapSelectorTool {
 
     populateLegends() {
         this.legends = {};
+        this.legendControls = {};
+        this.values = new Map();
+        const { title, rangeSelection, ...options } = this.legendOptions;
         for (const colorMap of this.colorMaps) {
             if (colorMap.field === 'none') {
                 continue;
@@ -450,13 +614,39 @@ class ColormapSelectorTool {
             this.legends[colorMap.field] = document.createElement("div");
             this.legends[colorMap.field].className = "color-legend-container";
             this.legends[colorMap.field].style.display = 'none';
-            if ((colorMap.kind === "categorical") && ((colorMap.colors.length <= 20) || colorMap.showLegend) && Object.hasOwn(colorMap, "colorMapping")) {
-                new ColorLegend(this.legends[colorMap.field], this.datamap, this.colorData, colorMap.field, { colormap: colorMap.colorMapping, categories: colorMap.categories });
-            } else if (colorMap.kind === "continuous") {
-                new Colorbar(this.legends[colorMap.field], { colormap: colorMap.colors, label: colorMap.description, min: colorMap.valueRange[0], max: colorMap.valueRange[1], integerData: colorMap.integerData });
-            } else if (colorMap.kind === "datetime") {
-                new Colorbar(this.legends[colorMap.field], { colormap: colorMap.colors, label: colorMap.description, min: new Date(colorMap.valueRange[0]), max: new Date(colorMap.valueRange[1]), dateFormat: colorMap.dateFormat });
+            const legend = this.legends[colorMap.field];
+            const heading = title === true ? colorMap.description : title;
+            if (heading) {
+                const element = document.createElement('div');
+                element.className = 'dmp-heading';
+                element.textContent = heading;
+                legend.appendChild(element);
             }
+            const canSelect = rangeSelection && (colorMap.values || colorMap.metadataField);
+            const colorbar = {
+                colormap: colorMap.colors,
+                label: title === true ? '' : colorMap.description,
+                format: colorMap.format,
+                onSelectRange: canSelect ? range => {
+                    this.clearOtherLegends(colorMap.field);
+                    this.selectRange(colorMap, range);
+                } : null
+            };
+            const [min, max] = colorMap.valueRange || [];
+            let control = null;
+            if (this.hasCategoryLegend(colorMap)) {
+                control = new ColorLegend(legend, this.datamap, this.colorData, colorMap.field, {
+                    colormap: colorMap.colorMapping, categories: colorMap.categories, counts: colorMap.counts, ...options
+                });
+                legend.addEventListener('click', () => {
+                    if (control.selectedItems.size > 0) this.clearOtherLegends(colorMap.field);
+                });
+            } else if (colorMap.kind === "continuous") {
+                control = new Colorbar(legend, { ...colorbar, min, max, integerData: colorMap.integerData });
+            } else if (colorMap.kind === "datetime") {
+                control = new Colorbar(legend, { ...colorbar, min: parseLegendDate(min), max: parseLegendDate(max), dateFormat: colorMap.dateFormat });
+            }
+            if (control) this.legendControls[colorMap.field] = control;
             this.legendContainer.appendChild(this.legends[colorMap.field]);
         }
     }

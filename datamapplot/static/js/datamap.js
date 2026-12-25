@@ -268,6 +268,10 @@ class DataMap {
     this._pendingSearches = new Map();
     // Resolved once addMetaData has been called
     this.metaDataLoaded = new Promise(resolve => { this._resolveMetaDataLoaded = resolve; });
+    // Resolves once all data is loaded, so that points can be selected and recolored.
+    this.loaded = new Promise(resolve => {
+      document.addEventListener('datamapDataLoaded', () => resolve(), { once: true });
+    });
     // Opacities chosen by the user for layers whose own opacity depends on the
     // zoom (with a density overview).
     this._layerOpacityScale = {};
@@ -456,6 +460,61 @@ class DataMap {
   setViewState(viewState, { notify = true } = {}) {
     this.deckgl.setProps({ initialViewState: { pitch: 0, bearing: 0, ...viewState } });
     if (notify) this.notifyViewStateChange(viewState, { force: true });
+  }
+
+  /**
+   * Move the map so that some bounds fill the view.
+   * @param {Array<number>} bounds  [xmin, xmax, ymin, ymax]
+   */
+  zoomToBounds(bounds) {
+    const { viewportWidth, viewportHeight } = getInitialViewportSize();
+    const { zoomLevel, dataCenter } = calculateZoomLevel(bounds, viewportWidth, viewportHeight);
+    this.setViewState({
+      latitude: dataCenter[1],
+      longitude: dataCenter[0],
+      zoom: zoomLevel,
+      transitionDuration: 1000,
+    });
+  }
+
+  /** Move the map so that the given points fill the view. */
+  zoomToPoints(indices) {
+    const { x, y } = this.pointData;
+    const extent = (values, subset) => {
+      let [min, max] = [Infinity, -Infinity];
+      for (const i of subset) {
+        min = Math.min(min, values[i]);
+        max = Math.max(max, values[i]);
+      }
+      return [min, max];
+    };
+    const points = [...indices];
+    if (points.length === 0) return;
+    this._mapExtent ??= [x, y].map(values => extent(values, values.keys()));
+    // Around a single point, show 5% of the map
+    this.zoomToBounds([x, y].flatMap((values, axis) => {
+      const [min, max] = extent(values, points);
+      const [mapMin, mapMax] = this._mapExtent[axis];
+      const pad = Math.max(0, 0.05 * (mapMax - mapMin) - (max - min)) / 2;
+      return [min - pad, max + pad];
+    }));
+  }
+
+  /** What readers have set in each widget that has a state, by widget id. */
+  getWidgetStates() {
+    return Object.fromEntries(
+      Object.entries(this.widgets || {})
+        .filter(([, widget]) => typeof widget.getState === 'function')
+        .map(([id, widget]) => [id, widget.getState()])
+    );
+  }
+
+  /** Set the state of widgets, as given by getWidgetStates; others stay as they are. */
+  setWidgetStates(states) {
+    for (const [id, state] of Object.entries(states)) {
+      const widget = this.widgets && this.widgets[id];
+      if (widget && typeof widget.setState === 'function') widget.setState(state);
+    }
   }
 
   addPoints(pointData, {
@@ -932,13 +991,46 @@ class DataMap {
     this._resolveMetaDataLoaded();
   }
 
-  /** The values of a metadata column as lower-case text. */
-  _getSearchArray(field) {
-    if (!this._searchArrays.has(field)) {
+  /** The values of a metadata column as text, in lower case unless caseSensitive. */
+  _getSearchArray(field, caseSensitive = false) {
+    const key = JSON.stringify([field, caseSensitive]);
+    if (!this._searchArrays.has(key)) {
       const values = (this.metaData && this.metaData[field]) || [];
-      this._searchArrays.set(field, Array.from(values, v => String(v ?? '').toLowerCase()));
+      this._searchArrays.set(key, Array.from(values, v => {
+        const text = String(v ?? '');
+        return caseSensitive ? text : text.toLowerCase();
+      }));
     }
-    return this._searchArrays.get(field);
+    return this._searchArrays.get(key);
+  }
+
+  /**
+   * The points that match a search term.
+   * @param {string} searchTerm
+   * @param {Object} options
+   * @param {Array<string>} options.fields  The metadata columns to search.
+   * @param {string} options.match  "substring", "words" (each of them has to
+   *   be in one of the columns) or "regex".
+   * @param {boolean} options.caseSensitive
+   * @throws {SyntaxError} If a regular expression is not valid.
+   */
+  findPoints(searchTerm, { fields, match = 'substring', caseSensitive = false }) {
+    let matches;
+    if (match === 'regex') {
+      const pattern = new RegExp(searchTerm, caseSensitive ? '' : 'i');
+      matches = texts => texts.some(text => pattern.test(text));
+    } else {
+      const term = caseSensitive ? searchTerm : searchTerm.toLowerCase();
+      const parts = match === 'words' ? term.split(/\s+/).filter(Boolean) : [term];
+      matches = texts => parts.every(part => texts.some(text => text.includes(part)));
+    }
+    // Regular expressions ignore the case themselves, as in \S and \s
+    const arrays = fields.map(field => this._getSearchArray(field, caseSensitive || match === 'regex'));
+    const indices = [];
+    arrays[0].forEach((_, i) => {
+      if (matches(arrays.map(array => array[i]))) indices.push(i);
+    });
+    return indices;
   }
 
   /**
@@ -949,18 +1041,44 @@ class DataMap {
    *   selection, e.g. for addSelectionHandler.
    * @param {string} options.checkboxId  The id of the "Filter labels" checkbox,
    *   if any.
+   * @param {string} options.countId  The id of an element that shows the
+   *   number of results, if any.
    * @param {string} options.field  The metadata column to search.
+   * @param {Array<string>} options.fields  Several columns to search, instead.
+   * @param {string} options.match  How to search; see findPoints.
+   * @param {boolean} options.caseSensitive
+   * @param {number} options.minLength  Search only for texts this long.
+   * @param {boolean} options.zoomToResults  Whether to move the map to them.
+   * @returns {Object|undefined} Methods getState and setState.
    */
-  connectSearch({ inputId, checkboxId = null, field = this.searchField }) {
+  connectSearch({
+    inputId, checkboxId = null, countId = null, field = this.searchField, fields = [field],
+    match = 'substring', caseSensitive = false, minLength = 1, zoomToResults = false,
+  }) {
     const input = document.getElementById(inputId);
     if (!input || input.dataset.searchConnected) return;
     input.dataset.searchConnected = 'true';
     const checkbox = checkboxId && document.getElementById(checkboxId);
-    const search = () => this.searchText(input.value, {
+    const count = countId && document.getElementById(countId);
+    const showResults = (indices, error) => {
+      input.setCustomValidity(error || '');
+      if (count) {
+        const number = indices && indices.length;
+        count.hidden = !indices && !error;
+        count.textContent = error
+          || `${number ? number.toLocaleString() : 'No'} result${number === 1 ? '' : 's'}`;
+      }
+      if (zoomToResults && indices) this.zoomToPoints(indices);
+    };
+    const search = () => this.searchText(input.value.length < minLength ? '' : input.value, {
       itemId: inputId,
-      field,
+      fields,
+      match,
+      caseSensitive,
       filterLabels: checkbox ? checkbox.checked : undefined,
+      onResults: showResults,
     });
+    if (input.value) this.loaded.then(search);
     let timer;
     input.addEventListener('input', () => {
       clearTimeout(timer);
@@ -973,6 +1091,16 @@ class DataMap {
         search();
       });
     }
+    return {
+      getState: () => ({ query: input.value, filterLabels: Boolean(checkbox && checkbox.checked) }),
+      setState: ({ query = '', filterLabels = false } = {}) => {
+        clearTimeout(timer);
+        input.value = query;
+        if (checkbox) checkbox.checked = filterLabels;
+        if (inputId === this.searchItemId) this.filterLabelsOnSearch = filterLabels;
+        search();
+      },
+    };
   }
 
   /**
@@ -1445,35 +1573,51 @@ class DataMap {
   }
 
   /**
-   * Select the points whose text contains the search term.
+   * Select the points that match the search term.
    * @param {string} searchTerm  With an empty term, the selection is removed.
    * @param {Object} options
    * @param {string} options.itemId  The key of the selection.
    * @param {string} options.field  The metadata column to search.
+   * @param {Array<string>} options.fields  Several columns to search, instead.
+   * @param {string} options.match  How to search; see findPoints.
+   * @param {boolean} options.caseSensitive
    * @param {boolean} options.filterLabels  Whether to hide the labels of
    *   clusters without results.
+   * @param {function} options.onResults  Called with the points found, or null
+   *   without a search term, or with null and a message if it is not valid.
    */
   searchText(searchTerm, {
     itemId = this.searchItemId,
     field = this.searchField,
+    fields = [field],
+    match = 'substring',
+    caseSensitive = false,
     filterLabels = itemId === this.searchItemId && this.filterLabelsOnSearch,
+    onResults = () => { },
   } = {}) {
     if (!this.metaData) {
-      this._pendingSearches.set(itemId, () => this.searchText(searchTerm, { itemId, field, filterLabels }));
+      const options = { itemId, fields, match, caseSensitive, filterLabels, onResults };
+      this._pendingSearches.set(itemId, () => this.searchText(searchTerm, options));
       return;
     }
     this._searchFiltersLabels.set(itemId, filterLabels);
     if (searchTerm === "") {
       this.removeSelection(itemId);
+      onResults(null);
       return;
     }
-    const searchTermLower = searchTerm.toLowerCase();
-    const selectedIndices = [];
-    this._getSearchArray(field).forEach((text, i) => {
-      if (text.includes(searchTermLower)) selectedIndices.push(i);
-    });
+    let selectedIndices;
+    try {
+      selectedIndices = this.findPoints(searchTerm, { fields, match, caseSensitive });
+    } catch (error) {
+      // While a regular expression is typed, the last results stay
+      if (!(error instanceof SyntaxError)) throw error;
+      onResults(null, 'Not a valid pattern');
+      return;
+    }
     // Results replace those of the previous keystrokes in any selection mode.
     this.addSelection(selectedIndices, itemId, { mode: 'replace' });
+    onResults(selectedIndices);
   }
 
   recolorPoints(colorData, fieldName) {

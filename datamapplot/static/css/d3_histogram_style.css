@@ -35,3 +35,17 @@
     stroke: var(--dmp-text-muted-color);
     stroke-width: 0.5;
 }
+
+/* The names of what the bins are split into */
+.d3histogram-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--dmp-space);
+    /* As wide as the chart, however long the names are */
+    width: 0;
+    min-width: 100%;
+}
+.d3histogram-legend > .dmp-row {
+    gap: calc(var(--dmp-space) / 2);
+    max-width: 100%;
+}

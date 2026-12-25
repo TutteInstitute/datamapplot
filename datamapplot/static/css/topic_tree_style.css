@@ -150,6 +150,16 @@
     text-decoration: underline;
 }
 
+.topic-tree-label.selected {
+    border-radius: var(--dmp-control-radius);
+    box-shadow: 0 0 0 1px var(--dmp-accent-color);
+}
+
+.topic-tree-count {
+    margin-left: calc(var(--dmp-space) / 2);
+    font-size: var(--dmp-small-font-size);
+}
+
 .expand-all-btn {
     padding: 4px 8px;
     cursor: pointer;

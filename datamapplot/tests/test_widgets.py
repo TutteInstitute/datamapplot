@@ -1021,7 +1021,7 @@ class TestHistogramWidgetExtended:
         assert "D3Histogram" in js
         assert widget.get_container_id() in js
         assert "400" in js
-        assert "30" in js
+        assert widget.histogram_bin_count == 30
         assert "true" in js  # log scale
 
     def test_log_scale(self):
@@ -2227,13 +2227,12 @@ class TestResizableSystem:
         assert "resizable: true" in widget.javascript
         assert widget.resize_javascript == ""
 
-    def test_histogram_resizable_not_supported(self):
-        """Test that HistogramWidget warns and ignores resizable=True."""
-        with pytest.warns(UserWarning, match="resizable"):
-            widget = HistogramWidget(resizable=True)
-        assert widget.resizable is False
-        widget.resizable = True
-        assert widget.resize_javascript == ""
+    def test_histogram_resizable(self):
+        """Test that HistogramWidget is only resizable on request."""
+        assert HistogramWidget().resizable is False
+        widget = HistogramWidget(resizable=True)
+        assert widget.resizable is True
+        assert "resizable: true" in widget.javascript
 
     def test_selection_handler_passes_resizable(self):
         """Test that selection handlers pass resizable to their widget."""

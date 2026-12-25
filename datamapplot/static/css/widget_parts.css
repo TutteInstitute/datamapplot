@@ -317,3 +317,9 @@ button.dmp-swatch {
     min-width: 0;
     padding-left: 1.9em;
 }
+
+/* Links in the metadata; browsers' own blue cannot be read in dark mode */
+.dmp-text a,
+.selection-widget-content table a {
+    color: var(--dmp-accent-color);
+}

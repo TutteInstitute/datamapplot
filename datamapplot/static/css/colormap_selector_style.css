@@ -118,3 +118,31 @@
   .legend-label {
     font-size: var(--dmp-small-font-size);
   }
+
+/* Legends with a heading, counts or a range to select */
+.color-legend-container > .dmp-heading {
+    margin-bottom: 0;
+}
+.legend-count {
+    margin-left: auto;
+    padding-left: var(--dmp-space);
+}
+.legend-rest {
+    padding: 0 4px;
+}
+.colorbar.selectable {
+    cursor: ns-resize;
+    touch-action: none;
+}
+.colorbar-range {
+    position: absolute;
+    left: -3px;
+    right: -3px;
+    box-sizing: border-box;
+    border: 2px solid var(--dmp-text-color);
+    border-radius: 2px;
+    pointer-events: none;
+}
+.colorbar-range-text {
+    text-align: center;
+}
