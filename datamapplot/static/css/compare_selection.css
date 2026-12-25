@@ -1,0 +1,54 @@
+/* What sets a selection apart (the parts are in widget_parts.css) */
+
+.compare-content select {
+    margin: 0;
+    font-size: inherit;
+}
+
+.compare-content .compare-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.compare-content td {
+    white-space: nowrap;
+}
+
+.compare-content .compare-row {
+    cursor: pointer;
+}
+
+.compare-content .compare-row:hover {
+    background: var(--dmp-hover-background);
+}
+
+.compare-content .compare-row.active {
+    outline: 1px solid var(--dmp-accent-color);
+    border-radius: var(--dmp-control-radius);
+}
+
+/* Names that can be clicked, but look like the others */
+.compare-content .compare-button {
+    max-width: 100%;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.compare-content th > .compare-button {
+    display: block;
+    overflow: hidden;
+    padding: 0;
+    font-size: inherit;
+    line-height: inherit;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.compare-content .dmp-list > .compare-button {
+    width: 100%;
+}

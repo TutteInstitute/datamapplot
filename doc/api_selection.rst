@@ -15,6 +15,8 @@ Showing the Selection
 
 .. autoclass:: Statistics
 
+.. autoclass:: CompareSelection
+
 .. autoclass:: Histogram
 
 .. autoclass:: WordCloud
