@@ -38,7 +38,7 @@ N = 12
 
 
 @pytest.fixture
-def plot():
+def plot(pandas_datetimes):
     """Render a small plot with the given widgets; returns the HTML."""
     rng = np.random.default_rng(0)
     metadata = pd.DataFrame(

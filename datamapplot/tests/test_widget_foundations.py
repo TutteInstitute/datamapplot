@@ -103,6 +103,7 @@ class TestHistogramBins:
         assert index.iloc[-1] == 9 and index.iloc[-2] == 9
         assert bins.min_value.iloc[0] == 0 and bins.max_value.iloc[-1] == 10
 
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_date_range(self):
         data = pd.Series(pd.date_range("2020-01-01", periods=10))
         bins, index = generate_bins_from_numeric_data(
@@ -112,6 +113,7 @@ class TestHistogramBins:
         check_bins(bins, index, 10)
         assert index.iloc[0] == 0 and index.iloc[-1] == 3
 
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_date_range_from_strings(self):
         data = pd.Series(pd.date_range("2020-01-01", periods=10))
         bins, _ = generate_bins_from_numeric_data(data, 4, ("2020-01-03", "2020-01-07"))
@@ -138,6 +140,7 @@ class TestHistogramBins:
         "unit",
         ["year", "quarter", "month", "M", "week", "day", "hour", "minute", "second"],
     )
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_calendar_units(self, unit):
         step = {"hour": "h", "minute": "min", "second": "s"}.get(unit, "D")
         data = pd.Series(pd.date_range("2020-01-01", periods=60, freq=step))
@@ -145,11 +148,13 @@ class TestHistogramBins:
         check_bins(bins, index, 60)
         assert bins["count"].sum() == 60
 
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_boundary_dates_fall_in_the_period_they_start(self):
         data = pd.Series(pd.to_datetime(["2020-01-01", "2020-02-01", "2020-03-01"]))
         _, index = generate_bins_from_temporal_data(data, "month")
         assert index.tolist() == [0, 1, 2]
 
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_calendar_range_and_missing(self):
         data = pd.Series(
             pd.to_datetime(["2019-01-05", "2020-02-10", None, "2022-01-01"])
@@ -160,11 +165,13 @@ class TestHistogramBins:
         assert index.tolist() == [0, 1, -1, len(bins) - 1]
         check_bins(bins, index, 4)
 
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_timezones(self):
         data = pd.Series(pd.date_range("2020-01-01", periods=40, tz="UTC"))
         _, index = generate_bins_from_temporal_data(data, "month")
         assert index.tolist() == [0] * 31 + [1] * 9
 
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_unknown_unit(self):
         with pytest.raises(ValueError, match="fortnight"):
             generate_bins_from_temporal_data(
@@ -193,7 +200,7 @@ class TestHistogramBins:
 
 class TestMetadata:
     @pytest.fixture
-    def extra(self):
+    def extra(self, pandas_datetimes):
         return pd.DataFrame(
             {
                 "when": pd.date_range("2020-01-01", periods=N),
@@ -445,6 +452,7 @@ class TestWidgetSetup:
         data = html.split("const widgetData = ")[1].split(";\n")[0]
         assert set(json.loads(data)["histograms"]) == {"d3histogram", "d3histogram-2"}
 
+    @pytest.mark.usefixtures("pandas_datetimes")
     def test_field(self, extra):
         from datamapplot import Field
 
@@ -540,18 +548,19 @@ def test_colormap_swatches_match_the_legend():
     assert "swatchColors" not in continuous
 
 
-@pytest.mark.parametrize(
-    "data",
-    [
-        np.arange(0, 1001),
-        pd.Series(pd.date_range("2020-01-01", "2024-01-01")),
-    ],
-)
-def test_bins_begin_with_the_lowest_value(data):
+def check_bins_span(data):
     bins, bin_ids = generate_bins_from_numeric_data(data, 10)
     assert bins["min_value"].iloc[0] == data[0]
     assert bins["max_value"].iloc[-1] == data[len(data) - 1]
     assert (bin_ids >= 0).all()
+
+
+def test_bins_begin_with_the_lowest_value():
+    check_bins_span(np.arange(0, 1001))
+
+
+def test_bins_begin_with_the_lowest_date(pandas_datetimes):
+    check_bins_span(pd.Series(pd.date_range("2020-01-01", "2024-01-01")))
 
 
 def test_bins_of_a_single_value():
