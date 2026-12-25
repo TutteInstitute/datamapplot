@@ -114,7 +114,7 @@
     border: none;
     background-color: transparent;
     color: var(--dmp-text-muted-color);
-    font-size: 18px;
+    font-size: var(--dmp-heading-font-size);
     line-height: 1;
     cursor: pointer;
     border-radius: 50%;

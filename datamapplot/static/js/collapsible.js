@@ -8,14 +8,14 @@
  *
  *   <div class="collapsible-wrapper" data-widget-id="...">
  *     <div class="collapsible-header container-box">
- *       <span class="collapse-chevron">&#10095;</span>
+ *       <span class="collapse-chevron dmp-chevron"></span>
  *       <span class="collapsible-title">Widget Title</span>
  *     </div>
  *     <div class="collapsible-content">
  *       <!-- widget.html output -->
  *     </div>
  *     <button class="collapse-overlay-btn" aria-label="Collapse widget">
- *       <span class="collapse-chevron">&#10095;</span>
+ *       <span class="collapse-chevron dmp-chevron"></span>
  *     </button>
  *   </div>
  */

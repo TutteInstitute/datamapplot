@@ -273,7 +273,7 @@ def get_js_dependency_sources(
         source content.
     """
     static_dir = Path(__file__).resolve().parent / "static" / "js"
-    js_dependencies = ["datamap.js", "data_selection_manager.js", "handler_tools.js"]
+    js_dependencies = ["datamap.js", "data_selection_manager.js", "handler_tools.js", "widget_icons.js"]
     js_dependencies_src = {}
 
     if multi_weight_labels:
@@ -370,7 +370,7 @@ def get_css_dependency_sources(
         source content.
     """
     static_dir = Path(__file__).resolve().parent / "static" / "css"
-    css_dependencies = ["containers_and_stacks.css"]
+    css_dependencies = ["containers_and_stacks.css", "widget_parts.css"]
     css_dependencies_src = {}
 
     if enable_histogram:
@@ -1628,6 +1628,9 @@ def build_colormap_data(colormap_rawdata, colormap_metadata, base_colors):
             columns=[f"{metadata['field']}_{channel}" for channel in "rgba"],
         )
         mapping = colormap.get("colorMapping") or {}
+        if mapping:
+            # The selector shows the colors of the legend
+            colormap["swatchColors"] = list(mapping.values())
         legend_colors = {to_rgba(color) for color in mapping.values()}
         if len(legend_colors) < len(mapping) < 2**16:
             # Several categories share a color, so clicking on one of them in the
@@ -2385,7 +2388,10 @@ def get_widget_theme(style_config, font_family, widget_theme=None):
         "accent_text_color": "#ffffff",
         "danger_color": "#e15759",
         "heading_weight": "600",
+        "heading_font_size": "1.1em",
         "small_font_size": "0.8em",
+        "chart_font_size": "0.625em",
+        "space": "8px",
     }
     if widget_theme:
         unknown = sorted(set(widget_theme) - set(theme))

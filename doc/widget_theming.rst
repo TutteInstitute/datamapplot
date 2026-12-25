@@ -199,9 +199,18 @@ mode:
    * - ``heading_weight``
      - ``600``
      - Widget headings
+   * - ``heading_font_size``
+     - ``1.1em``
+     - Widget headings
    * - ``small_font_size``
      - ``0.8em``
      - Small text, such as labels and buttons
+   * - ``chart_font_size``
+     - ``0.625em``
+     - Axes of histograms
+   * - ``space``
+     - ``8px``
+     - Step for the space between the parts of a widget
 
 If you change ``panel_background`` but not ``panel_background_opaque``, the
 opaque version follows your new panel colour, so drawers and dropdowns still

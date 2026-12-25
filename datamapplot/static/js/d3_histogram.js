@@ -80,10 +80,10 @@ const D3Histogram = (() => {
          * @param {number} [chartHeight] - The height of the histogram chart.
          * @param {string} [title=''] - The title of the histogram chart.
          * @param {number} [binCount=-1] - The number of bins to use in the histogram. The number of bins to use in the histogram.
-         * @param {string} [binDefaultFillColor="#6290C3"] - The default color for the histogram bins.
-         * @param {string} [binSelectedFillColor="#2EBFA5"] - The color for the selected histogram bins.
-         * @param {string} [binUnselectedFillColor="#9E9E9E"] - The color for the unselected histogram bins.
-         * @param {string} [binContextFillColor="#E6E6E6"] - The color for the contextual histogram bins.
+         * @param {string} [binDefaultFillColor="var(--dmp-accent-color)"] - The default color for the histogram bins.
+         * @param {string} [binSelectedFillColor="var(--dmp-accent-color)"] - The color for the selected histogram bins.
+         * @param {string} [binUnselectedFillColor="var(--dmp-text-muted-color)"] - The color for the unselected histogram bins.
+         * @param {string} [binContextFillColor="var(--dmp-hover-background)"] - The color for the contextual histogram bins.
          * @param {boolean} [logScale=false] - Whether to use logarithmic scale for the y-axis.
          * @param {boolean} [enableClickPersistence=false] - Enable persistent selection when clicking on histogram bins.
          * @param {function} [chartSelectionCallback=() => {}] - A callback function that is invoked when a selection is made on the chart.
@@ -97,10 +97,10 @@ const D3Histogram = (() => {
             chartHeight = 70,
             title = '',
             binCount = -1,
-            binDefaultFillColor = "#6290C3",
-            binSelectedFillColor = "#2EBFA5",
-            binUnselectedFillColor = "#9E9E9E",
-            binContextFillColor = "#E6E6E6",
+            binDefaultFillColor = "var(--dmp-accent-color)",
+            binSelectedFillColor = "var(--dmp-accent-color)",
+            binUnselectedFillColor = "var(--dmp-text-muted-color)",
+            binContextFillColor = "var(--dmp-hover-background)",
             logScale = false,
             enableClickPersistence = false,
             chartSelectionCallback = () => { }
@@ -127,7 +127,7 @@ const D3Histogram = (() => {
                     chartDimensions: {
                         width: chartWidth,
                         height: chartHeight,
-                        margin: { top: 20, right: 5, bottom: 20, left: 20 }
+                        margin: { top: 20, right: 5, bottom: 20, left: 28 }
                     },
                     title,
                     binCount,
@@ -373,7 +373,8 @@ const D3Histogram = (() => {
                 binsData.set(bin.id, parsedBin);
             });
 
-            indicesData = new Int16Array(rawIndexData["bin_id"]);
+            // A table when read from a file, else a list
+            indicesData = new Int16Array(rawIndexData.bin_id ?? rawIndexData);
 
             this.state.data.dataType = dataType;
             this.state.data.binsData = binsData;
@@ -565,7 +566,7 @@ const D3Histogram = (() => {
             bounds.append("g")
                 .attr("id", this.#id(YAXIS_GROUP_ID))
                 .attr("class", AXIS_CLASS_ID)
-                .style("transform", `translate(-${dimensions.margin.left * .5}px, 0px)`)
+                .style("transform", `translate(-${dimensions.margin.left}px, 0px)`)
                 .call(yAxis);
 
             const xAxis = d3.axisBottom(xScale)
@@ -576,7 +577,8 @@ const D3Histogram = (() => {
                 .attr("id", this.#id(XAXIS_GROUP_ID))
                 .attr("class", AXIS_CLASS_ID)
                 .attr("transform", `translate(0,${dimensions.boundedHeight})`)
-                .call(xAxis);
+                .call(xAxis)
+                .call(axis => this.#fitAxisLabels(axis, xScale));
 
 
             // Title & subtitle
@@ -1087,7 +1089,8 @@ const D3Histogram = (() => {
 
             wrapper.select(`#${this.#id(XAXIS_GROUP_ID)}`)
                 .transition()
-                .call(xAxis);
+                .call(xAxis)
+                .on("end", (_, i, nodes) => this.#fitAxisLabels(d3.select(nodes[i]), xScale));
 
             // Update y-scale and y-axis
             const zoomedDomain = originalXScaleRange.map(xScale.invert, xScale);
@@ -1210,6 +1213,28 @@ const D3Histogram = (() => {
             }
 
             return tickValues;
+        };
+
+        /**
+         * Shortens the labels of an axis that would run into each other.
+         *
+         * @param {d3.Selection} axis - The group of the axis.
+         * @param {d3.ScaleBand} scale - Its scale.
+         * @private
+         */
+        #fitAxisLabels = (axis, scale) => {
+            const labels = axis.selectAll(".tick text");
+            const positions = labels.data().map(d => scale(d));
+            const space = d3.min(d3.pairs(positions), ([a, b]) => Math.abs(b - a)) - 4;
+            labels.each(function () {
+                const full = this.textContent;
+                let length = full.length;
+                while (length > 1 && this.getComputedTextLength() > space) {
+                    length -= 1;
+                    this.textContent = `${full.slice(0, length).trimEnd()}…`;
+                }
+                if (length < full.length) d3.select(this).append("title").text(full);
+            });
         };
 
         /**

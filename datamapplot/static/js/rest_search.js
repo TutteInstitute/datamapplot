@@ -36,26 +36,22 @@ class RESTSearchWidget {
     render(container) {
         container.innerHTML = `
             <div class="rest-search-widget">
-                <div class="rest-search-input-container">
-                    <input 
-                        type="text" 
-                        class="rest-search-input" 
+                <div class="dmp-search">
+                    <input
+                        type="text"
+                        class="rest-search-input"
                         placeholder="${escapeHtml(this.config.placeholder)}"
                         autocomplete="off"
                     />
-                    <div class="rest-search-loading" style="display: none;">
-                        <div class="rest-search-spinner"></div>
-                    </div>
-                    <button class="rest-search-clear" style="display: none;" title="Clear search">
-                        ×
-                    </button>
+                    <div class="rest-search-loading" style="display: none;"></div>
+                    <button class="dmp-button icon rest-search-clear" style="display: none;" title="Clear search">${widgetIcons.close}</button>
                 </div>
                 ${this.config.show_result_count ? `
-                    <div class="rest-search-results-info" style="display: none;">
+                    <div class="dmp-empty rest-search-results-info" style="display: none;">
                         <span class="rest-search-result-count"></span>
                     </div>
                 ` : ''}
-                <div class="rest-search-error" style="display: none;"></div>
+                <div class="dmp-text rest-search-error" style="display: none;"></div>
             </div>
         `;
     }

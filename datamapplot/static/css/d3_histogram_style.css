@@ -10,7 +10,7 @@
 .d3histogram-subtitle {
     position: absolute;
     top: 5px;
-    font-size: small;
+    font-size: var(--dmp-small-font-size);
     font-weight: var(--dmp-heading-weight);
 }
 .d3histogram-subtitle {
@@ -20,6 +20,7 @@
 /* Histogram's axes */
 .d3histogram-axis {
     font-family: inherit;
+    font-size: var(--dmp-chart-font-size);
 }
 .d3histogram-axis path {
     display: none;
