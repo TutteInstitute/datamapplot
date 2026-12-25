@@ -8,6 +8,14 @@ const widgetIcons = (() => {
   const filled = (shape) => shape.replace('/>', ' fill="currentColor"/>');
   return {
     close: icon('<path d="M4 4l8 8M12 4l-8 8" stroke-width="1.5"/>'),
+    text: icon('<path d="M3.5 5V3.5h9V5M8 3.5v9M6 12.5h4" stroke-width="1.3"/>'),
+    arrow: icon('<path d="M3 13L13 3M7 3h6v6" stroke-width="1.3" stroke-linejoin="round"/>'),
+    circle: icon('<circle cx="8" cy="8" r="5.5" stroke-width="1.3"/>'),
+    rectangle: icon('<rect x="2.5" y="3.5" width="11" height="9" rx="0.5" stroke-width="1.3"/>'),
+    undo: icon('<path d="M5.5 2.5L2.5 5.5l3 3M2.5 5.5h7a4 4 0 0 1 0 8H6" stroke-width="1.3" stroke-linejoin="round"/>'),
+    redo: icon('<path d="M10.5 2.5l3 3-3 3M13.5 5.5h-7a4 4 0 0 0 0 8H10" stroke-width="1.3" stroke-linejoin="round"/>'),
+    download: icon('<path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 13.5h11" stroke-width="1.3" stroke-linejoin="round"/>'),
+    upload: icon('<path d="M8 10V2.5M5 5.5l3-3 3 3M2.5 13.5h11" stroke-width="1.3" stroke-linejoin="round"/>'),
     // What becomes of the selection (left) with the next one (right)
     replace: icon(left + filled(right)),
     add: icon(filled(left) + filled(right)),

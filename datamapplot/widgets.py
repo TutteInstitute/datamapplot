@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from datamapplot.annotations import annotations_for_page, read_annotations
 from datamapplot.config import ConfigManager
 from datamapplot.fields import Field
 
@@ -105,6 +106,20 @@ class WidgetContext:
     @property
     def n_points(self):
         return len(self.points)
+
+    @property
+    def scale(self):
+        """The size on the page of one unit of the data map that was plotted."""
+        return self.points.attrs.get("coordinates", {}).get("scale", 1.0)
+
+    def to_page(self, x, y):
+        """Convert coordinates of the data map to those of ``points``.
+
+        :func:`~datamapplot.create_interactive_plot` centers and rescales the data
+        map; :func:`~datamapplot.render_html` uses the coordinates as they are.
+        """
+        center = self.points.attrs.get("coordinates", {}).get("center", (0.0, 0.0))
+        return (x - center[0]) * self.scale, (y - center[1]) * self.scale
 
 
 def _suffix_ids(text, ids, suffix):
@@ -1759,56 +1774,72 @@ class RESTSearchWidget(WidgetBase):
 
 
 class AnnotationWidget(WidgetBase):
-    """Annotation widget for adding persistent markup to the map.
+    """Text, arrows, circles and rectangles that are drawn on the map.
 
-    Supports adding text labels, arrows, and shapes (circles, rectangles)
-    that persist across sessions via JSON export/import.
+    Annotations keep their place on the map when it is panned and zoomed. Readers
+    can add them, and select them with a click to move, resize, restyle, edit or
+    delete them, with undo and redo. They can be saved to a file, which can be
+    loaded in the page or given as ``initial_annotations``.
 
     Parameters
     ----------
-    initial_annotations : list, optional
-        List of annotation dicts to load on initialization.
-        Each annotation should have: {"type": "text"|"arrow"|"circle", ...}
+    initial_annotations : list, dict, str or Path, optional
+        The annotations to start with: a list of
+        :class:`~datamapplot.annotations.TextNote`,
+        :class:`~datamapplot.annotations.Arrow`,
+        :class:`~datamapplot.annotations.Circle` and
+        :class:`~datamapplot.annotations.Rectangle`, or the path or the contents of
+        a file exported from the page. Positions can be the names of clusters.
+        Dicts in the format of exported files work as well; their coordinates are
+        those of the page, not those of the data map.
 
-    allow_text : bool, optional (default: True)
-        Enable text annotation tool
-
-    allow_arrows : bool, optional (default: True)
-        Enable arrow annotation tool
-
-    allow_circles : bool, optional (default: True)
-        Enable circle annotation tool
-
-    allow_rectangles : bool, optional (default: True)
-        Enable rectangle annotation tool
+    allow_text, allow_arrows, allow_circles, allow_rectangles : bool, optional
+        Which tools there are. Default is True.
 
     default_text_color : str or None, optional (default: None)
         Default color for text annotations (None: the theme's text colour).
         Text annotations use the plot's font.
 
     default_text_size : int, optional (default: 14)
-        Default font size for text annotations
+        Default font size for text annotations, in pixels
 
-    default_stroke_color : str, optional (default: "#FF0000")
-        Default color for arrows and shapes
+    default_stroke_color : str or None, optional (default: None)
+        Default color for arrows and shapes (None: the theme's red)
 
     default_stroke_width : int, optional (default: 2)
-        Default line width for arrows and shapes
+        Default line width for arrows and shapes, in pixels
 
     default_fill_opacity : float, optional (default: 0.2)
         Default fill opacity for circles and rectangles (0-1)
 
+    palette : list of str or None, optional (default: None)
+        The colors to choose from. By default the text, danger and accent colors of
+        the theme and a few more. An empty list leaves out the choice.
+
     enable_export : bool, optional (default: True)
-        Show export button to download annotations as JSON
+        Show a button to download the annotations as JSON
 
     enable_import : bool, optional (default: True)
-        Show import button to load annotations from JSON file
+        Show a button to load annotations from a JSON file
+
+    export_filename : str or None, optional (default: None)
+        Name of the exported file. By default "annotations-" and the time.
 
     snap_to_points : bool, optional (default: False)
-        If True, annotation coordinates snap to nearest data point
+        If True, what is drawn or moved snaps to the nearest data point
 
     snap_distance : float, optional (default: 20)
-        Pixel distance for snap-to-point behavior
+        How near that point has to be, in pixels
+
+    read_only : bool, optional (default: False)
+        Only show ``initial_annotations``, without a panel or a way to change them.
+
+    persist : bool or str, optional (default: False)
+        Keep the annotations in the reader's browser, so that they are still there
+        when the page is opened again. They then replace ``initial_annotations``.
+        They belong to the address of the page; give a name instead of True to
+        choose what they belong to, for instance in notebooks, where pages have no
+        address of their own.
 
     **kwargs
         Additional keyword arguments passed to WidgetBase
@@ -1816,7 +1847,7 @@ class AnnotationWidget(WidgetBase):
 
     dependencies = ["js:annotation", "css:annotation"]
 
-    @cfg.complete(unconfigurable={"self"})
+    @cfg.complete(unconfigurable={"self", "initial_annotations"})
     def __init__(
         self,
         initial_annotations=None,
@@ -1826,21 +1857,35 @@ class AnnotationWidget(WidgetBase):
         allow_rectangles=True,
         default_text_color=None,
         default_text_size=14,
-        default_stroke_color="#FF0000",
+        default_stroke_color=None,
         default_stroke_width=2,
         default_fill_opacity=0.2,
+        palette=None,
         enable_export=True,
         enable_import=True,
+        export_filename=None,
         snap_to_points=False,
         snap_distance=20,
+        read_only=False,
+        persist=False,
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "annotation")
-        kwargs.setdefault("location", "drawer-left")
+        # Without a panel, there is no need for a drawer
+        kwargs.setdefault("location", "bottom-left" if read_only else "drawer-left")
         kwargs.setdefault("order", 2)
         super().__init__(**kwargs)
 
-        self.initial_annotations = initial_annotations or []
+        if isinstance(palette, str):
+            raise ValueError(f"palette must be a list of colors, not {palette!r}.")
+        if not 0 <= default_fill_opacity <= 1:
+            raise ValueError(
+                f"default_fill_opacity must be between 0 and 1, not {default_fill_opacity}."
+            )
+        if read_only and persist:
+            raise ValueError("Annotations that are read_only cannot change, so not persist.")
+
+        self.initial_annotations = read_annotations(initial_annotations)
         self.allow_text = allow_text
         self.allow_arrows = allow_arrows
         self.allow_circles = allow_circles
@@ -1850,43 +1895,41 @@ class AnnotationWidget(WidgetBase):
         self.default_stroke_color = default_stroke_color
         self.default_stroke_width = default_stroke_width
         self.default_fill_opacity = default_fill_opacity
+        self.palette = None if palette is None else list(palette)
         self.enable_export = enable_export
         self.enable_import = enable_import
+        self.export_filename = export_filename
         self.snap_to_points = snap_to_points
         self.snap_distance = snap_distance
+        self.read_only = read_only
+        self.persist = persist
+        self._context = None
+
+    def prepare(self, context):
+        self._context = context
+        self.collect_widget_data()  # raises if there is no cluster of some name
 
     @property
     def html(self):
         """Return HTML container for the widget."""
+        hidden = ' style="display:none"' if self.read_only else ""
         return (
-            f'<div id="{self.get_container_id()}" class="container-box annotation-container"></div>'
+            f'<div id="{self.get_container_id()}" '
+            f'class="container-box annotation-container"{hidden}></div>'
         )
 
     @property
     def javascript(self):
         """Generate JS to instantiate AnnotationWidget."""
-        container_id = self.get_container_id()
-        widget_id = self.widget_id
-        config = self.collect_widget_data()
-
+        config = json.dumps(self.collect_widget_data()).replace("</", "<\\/")
         return f"""
 (function() {{
-    const containerId = '{container_id}';
-    const config = {json.dumps(config)};
-    
     function setup() {{
-        if (!window.datamap) {{
-            console.warn('DataMap not available for annotation widget');
-            return;
-        }}
-        
-        const widget = new AnnotationWidget(containerId, config, window.datamap);
-        
-        // Store reference
+        const widget = new AnnotationWidget('{self.get_container_id()}', {config}, window.datamap);
         window.datamap.widgets = window.datamap.widgets || {{}};
-        window.datamap.widgets['{widget_id}'] = widget;
+        window.datamap.widgets['{self.widget_id}'] = widget;
     }}
-    
+
     if (window.datamap) {{
         setup();
     }} else {{
@@ -1898,7 +1941,7 @@ class AnnotationWidget(WidgetBase):
     def collect_widget_data(self):
         """Collect widget configuration for template."""
         return {
-            "initial_annotations": self.initial_annotations,
+            "initial_annotations": annotations_for_page(self.initial_annotations, self._context),
             "tools": {
                 "text": self.allow_text,
                 "arrow": self.allow_arrows,
@@ -1912,10 +1955,14 @@ class AnnotationWidget(WidgetBase):
                 "stroke_width": self.default_stroke_width,
                 "fill_opacity": self.default_fill_opacity,
             },
+            "palette": self.palette,
             "features": {
                 "export": self.enable_export,
                 "import": self.enable_import,
+                "export_filename": self.export_filename,
                 "snap_to_points": self.snap_to_points,
                 "snap_distance": self.snap_distance,
+                "read_only": self.read_only,
+                "persist": self.persist,
             },
         }

@@ -203,6 +203,10 @@ button.dmp-swatch {
     cursor: not-allowed;
 }
 
+.dmp-button.icon:disabled {
+    border-color: transparent;
+}
+
 .dmp-button svg {
     width: 1.2em;
     height: 1.2em;
@@ -244,6 +248,31 @@ button.dmp-swatch {
     overflow-y: auto;
     scrollbar-color: var(--dmp-hover-background) transparent;
     scrollbar-width: thin;
+}
+
+/* Sliders: browsers may draw the track nearly black next to a light accent */
+.container-box input[type="range"] {
+    height: 14px;
+    -webkit-appearance: none;
+    appearance: none;
+    background: linear-gradient(var(--dmp-hover-background) 0 0) center / 100% 4px no-repeat;
+    cursor: pointer;
+}
+
+.container-box input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--dmp-accent-color);
+}
+
+.container-box input[type="range"]::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: none;
+    border-radius: 50%;
+    background: var(--dmp-accent-color);
 }
 
 /* Icons drawn in the colour of the text */

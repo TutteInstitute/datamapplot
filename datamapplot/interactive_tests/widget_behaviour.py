@@ -101,6 +101,14 @@ def build_page(output_dir=".", **kwargs):
             datamapplot.SelectionControlWidget(location="drawer-right"),
             datamapplot.SelectionControlWidget(location="drawer-right"),
             datamapplot.ColormapSelectorWidget(**colormap_args),
+            datamapplot.AnnotationWidget(
+                location="drawer-left",
+                initial_annotations=[
+                    datamapplot.TextNote(INJECTION, data_map[0]),
+                    datamapplot.Circle(data_map.mean(axis=0), 0.5, fill_opacity=0),
+                ],
+            ),
+            datamapplot.AnnotationWidget(location="drawer-right"),
         ],
         selection_handler=[
             DisplaySample(n_samples=5),

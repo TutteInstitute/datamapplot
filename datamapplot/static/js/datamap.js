@@ -252,6 +252,7 @@ class DataMap {
     // A single permanent handler on deck.gl fans out to all registered
     // listeners, replacing the fragile capture-and-wrap chain pattern.
     this._viewStateListeners = new Map();
+    this._inputModes = new Map();
     this._hoverListeners = new Map();
     this._clickListeners = new Map();
     this._selectionListeners = new Map();
@@ -295,6 +296,35 @@ class DataMap {
         }
       },
     });
+  }
+
+  /**
+   * Take over the pointer on the map, or give it back. The map can be panned
+   * again once all who took it over have given it back.
+   * @param {string} id  Who takes over.
+   * @param {Object|null} mode  { cursor, pan }, where pan leaves panning on (for
+   *   a cursor only); null to give it back.
+   */
+  setInputMode(id, mode) {
+    if (mode) this._inputModes.set(id, mode);
+    else if (!this._inputModes.delete(id)) return;
+    const canPan = [...this._inputModes.values()].every((m) => m.pan);
+    this.deckgl.setProps({
+      controller: {
+        scrollZoom: { speed: this.scrollZoomSpeed, smooth: true },
+        dragPan: canPan,
+        dragRotate: canPan,
+      },
+      getCursor: ({ isDragging }) => (
+        [...this._inputModes.values()].sort((a, b) => !!a.pan - !!b.pan)[0]?.cursor
+        ?? (isDragging ? 'grabbing' : 'grab')
+      ),
+    });
+  }
+
+  /** Whether another than `id` has taken over the pointer on the map. */
+  isInputTaken(id) {
+    return [...this._inputModes].some(([other, mode]) => other !== id && !mode.pan);
   }
 
   /**
