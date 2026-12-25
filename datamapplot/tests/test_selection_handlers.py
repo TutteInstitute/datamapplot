@@ -167,7 +167,7 @@ def test_comparison_with_given_points():
         plot(CompareSelection({"Early": [30]}))
 
 
-def test_comparison_converts_dates():
+def test_comparison_converts_dates(pandas_datetimes):
     metadata = pd.DataFrame({"day": [f"January {i + 1}, 2020" for i in range(30)]})
     handler = CompareSelection(fields=datamapplot.Field("day", kind="date"))
     (field,) = comparison_options(handler, extra_point_data=metadata)["fields"]
