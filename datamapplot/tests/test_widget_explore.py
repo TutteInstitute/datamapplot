@@ -30,7 +30,7 @@ LONG_NAME = "A cluster with a name that is so long that it takes several lines"
 
 
 @pytest.fixture
-def metadata():
+def metadata(pandas_datetimes):
     return pd.DataFrame(
         {
             "year": np.arange(N) + 2000,
@@ -129,6 +129,7 @@ def test_dates_are_in_days_or_shorter_steps(metadata):
     )
 
 
+@pytest.mark.usefixtures("pandas_datetimes")
 def test_values_that_are_converted_are_sent_to_the_page():
     text = pd.DataFrame({"when": ["2020-01-02", None], "number": ["3", "4.5"]})
     when = filter_field(Field("when", kind="date"), text)
