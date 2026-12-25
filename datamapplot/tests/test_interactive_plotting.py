@@ -199,6 +199,7 @@ def test_widget_gallery(html_dir):
 
 
 @pytest.mark.interactive
+@pytest.mark.usefixtures("pandas_datetimes")
 @pytest.mark.parametrize("name", ["widget_behaviour", "widget_options"])
 def test_widget_behaviour_page(html_dir, name):
     """Build the pages for interactive_tests/tests/widget_behaviour.spec.ts."""
