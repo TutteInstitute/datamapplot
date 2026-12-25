@@ -1,0 +1,50 @@
+/* Stories (the parts are in widget_parts.css) */
+
+.stack .story-container {
+    max-width: 24em;
+}
+
+.stack .story-container.story-with-views {
+    width: 24em;
+}
+
+.stack .story-text {
+    max-height: 24vh;
+}
+
+.story-text {
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.story-text.story-html {
+    white-space: normal;
+}
+
+.story-text > :first-child {
+    margin-top: 0;
+}
+
+.story-text > :last-child {
+    margin-bottom: 0;
+}
+
+.story-with-views .story-controls {
+    margin-top: var(--dmp-space);
+}
+
+.story-container [hidden] {
+    display: none;
+}
+
+.story-position {
+    font-variant-numeric: tabular-nums;
+}
+
+.story-with-views .story-controls > .story-share {
+    margin-left: auto;
+}
+
+.story-message {
+    margin-top: calc(var(--dmp-space) / 2);
+}

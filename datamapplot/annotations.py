@@ -382,16 +382,26 @@ def annotations_for_page(annotations, context=None):
 
 
 def _label_position(name, labels):
-    found = (
-        labels[labels["label"].astype(str) == name] if "label" in labels else labels[:0]
+    label = find_label(name, labels, "to put an annotation at")
+    return {"x": float(label["x"]), "y": float(label["y"])}
+
+
+def find_label(name, labels, purpose):
+    """The first row of the labels with the name of a cluster.
+
+    Raises a ValueError, which mentions the purpose, if there is none.
+    """
+    # Long names have been wrapped to several lines
+    names = (
+        [" ".join(str(label).split()) for label in labels["label"]]
+        if "label" in labels
+        else []
     )
-    if len(found) == 0:
-        known = (
-            [str(label) for label in labels["label"][:10]] if "label" in labels else []
-        )
-        more = ", ..." if len(labels) > len(known) else ""
+    try:
+        return labels.iloc[names.index(" ".join(str(name).split()))]
+    except ValueError:
+        more = ", ..." if len(names) > 10 else ""
         raise ValueError(
-            f"There is no cluster {name!r} to put an annotation at. The clusters are: "
-            f"{', '.join(known) or 'none'}{more}"
-        )
-    return {"x": float(found["x"].iloc[0]), "y": float(found["y"].iloc[0])}
+            f"There is no cluster {name!r} {purpose}. The clusters are: "
+            f"{', '.join(names[:10]) or 'none'}{more}"
+        ) from None

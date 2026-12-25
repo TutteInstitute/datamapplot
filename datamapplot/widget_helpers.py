@@ -29,6 +29,9 @@ from datamapplot.widgets import (
     MiniMapWidget,
     RESTSearchWidget,
     AnnotationWidget,
+    FilterWidget,
+    PointDetailWidget,
+    StoryWidget,
     normalize_location,
     VALID_LOCATIONS,
 )
@@ -47,6 +50,9 @@ WIDGET_CLASSES = {
     "minimap": MiniMapWidget,
     "rest_search": RESTSearchWidget,
     "annotation": AnnotationWidget,
+    "filter": FilterWidget,
+    "point_detail": PointDetailWidget,
+    "story": StoryWidget,
 }
 
 # The default id of each type of widget, where it is not the type with dashes.
@@ -326,7 +332,8 @@ def create_widget_from_config(
     widget_type : str
         Type of widget to create. One of: "title", "search", "topic_tree",
         "histogram", "colormap_selector", "legend", "logo", "selection_control",
-        "layer_toggle", "minimap", "rest_search", "annotation"
+        "layer_toggle", "minimap", "rest_search", "annotation", "filter",
+        "point_detail", "story"
 
     config : WidgetConfig or dict, optional
         Configuration for the widget

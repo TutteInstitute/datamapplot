@@ -434,6 +434,6 @@ window.widgetChecks = (() => {
       && datamap.deckgl.viewManager && datamap.widgets && $('#topic-tree-body-2')),
     run: (name) => checks[name](),
     add: (more) => Object.assign(checks, more),
-    tools: { wait, $, $$, same, ok, selected, where, select, type, button, shown },
+    tools: { wait, $, $$, same, ok, selected, where, select, type, button, shown, drag },
   };
 })();

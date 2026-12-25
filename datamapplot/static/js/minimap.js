@@ -18,7 +18,6 @@ class MiniMap {
             backgroundColor: options.backgroundColor || null,
             pointColor: options.pointColor || token('--dmp-text-muted-color', '#666666'),
             pointSize: options.pointSize || 2,
-            mirrorY: options.mirrorY || false,
             resizable: options.resizable || false,
             mapColors: options.mapColors || false,
             highlightSelection: options.highlightSelection || false,
@@ -180,11 +179,7 @@ class MiniMap {
     }
 
     projectY(y) {
-        if (this.options.mirrorY) {
-            return (y - this.bounds.minY) * this.scale + this.offset.y;
-        } else {
-            return (this.bounds.maxY - y) * this.scale + this.offset.y;
-        }
+        return (this.bounds.maxY - y) * this.scale + this.offset.y;
     }
 
     updateViewport() {
@@ -266,10 +261,7 @@ class MiniMap {
             dragStartX = e.clientX;
             dragStartY = e.clientY;
 
-            // Read position from style (canvas-local coordinates) rather than
-            // getBoundingClientRect (screen coordinates) so we stay in the same
-            // coordinate system as the canvas and the unprojection math, even
-            // when the parent stack has CSS transform: scaleY(-1).
+            // Relative to the canvas
             viewportStartX = parseFloat(this.viewportOverlay.style.left) || 0;
             viewportStartY = parseFloat(this.viewportOverlay.style.top) || 0;
 
@@ -281,13 +273,7 @@ class MiniMap {
             if (!isDragging) return;
 
             const dx = e.clientX - dragStartX;
-            // When mirrorY is true the minimap sits inside a CSS scaleY(-1)
-            // parent, so screen-space down corresponds to local-space up.
-            // Negate the delta so dragging moves the viewport in the visually
-            // correct direction.
-            const dy = this.options.mirrorY
-                ? -(e.clientY - dragStartY)
-                : (e.clientY - dragStartY);
+            const dy = e.clientY - dragStartY;
 
             const newX = viewportStartX + dx;
             const newY = viewportStartY + dy;
@@ -299,9 +285,7 @@ class MiniMap {
             const centerY = newY + viewportHeight / 2;
 
             const dataX = (centerX - this.offset.x) / this.scale + this.bounds.minX;
-            const dataY = this.options.mirrorY
-                ? (centerY - this.offset.y) / this.scale + this.bounds.minY
-                : this.bounds.maxY - (centerY - this.offset.y) / this.scale;
+            const dataY = this.bounds.maxY - (centerY - this.offset.y) / this.scale;
             const dataZoom = this.currentViewState.zoom;
 
             // Update deck.gl via initialViewState
@@ -338,18 +322,11 @@ class MiniMap {
 
         const rect = this.canvas.getBoundingClientRect();
         const x = e.clientX - rect.left;
-        // When mirrorY is true the minimap is inside a CSS scaleY(-1) parent,
-        // so screen-space y is inverted relative to canvas-local y.
-        let y = e.clientY - rect.top;
-        if (this.options.mirrorY) {
-            y = this.options.height - y;
-        }
+        const y = e.clientY - rect.top;
 
         // Unproject from minimap to data coordinates
         const dataX = (x - this.offset.x) / this.scale + this.bounds.minX;
-        const dataY = this.options.mirrorY
-            ? (y - this.offset.y) / this.scale + this.bounds.minY
-            : this.bounds.maxY - (y - this.offset.y) / this.scale;
+        const dataY = this.bounds.maxY - (y - this.offset.y) / this.scale;
 
         // Get current view state
         const currentViewState = this.datamap.deckgl.viewState || this.datamap.deckgl.props.initialViewState;

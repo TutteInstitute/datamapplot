@@ -67,11 +67,9 @@
   transform: scaleY(-1);
 }
 
-.stack.bottom-left .stack-box {
-  transform: scaleY(-1);
-}
-
-.stack.bottom-right .stack-box {
+/* The bottom stacks are flipped, so that they grow upwards; not what is in them */
+.stack.bottom-left > *,
+.stack.bottom-right > * {
   transform: scaleY(-1);
 }
 

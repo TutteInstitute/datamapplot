@@ -1,7 +1,9 @@
 """Describing metadata columns, and writing them to the page."""
 
 import json
+from collections import Counter
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Optional
 
 import numpy as np
@@ -320,3 +322,185 @@ def metadata_to_json(metadata, chunk_size=None, n_chunks=1):
                 default=lambda value: _without_nan(_json_default(value)),
             )
         yield text.encode()
+
+
+def _naive_dates(column):
+    column = column_as(column, "date")
+    if isinstance(column.dtype, pd.DatetimeTZDtype):
+        column = column.dt.tz_localize(None)
+    return column
+
+
+def _page_categories(column):
+    """The distinct values of a column as they are on the page, with their counts.
+
+    Categories keep their order; numbers, dates and booleans are sorted, and other
+    values start with the most frequent one. Missing values (None) come last.
+    """
+    try:
+        counts = Counter(_column_values(column))
+    except TypeError:  # unhashable values, such as lists
+        raise ValueError(
+            f"The values in {column.name!r} are not categories to choose from"
+        ) from None
+    n_missing = counts.pop(None, 0)
+    if isinstance(column.dtype, pd.CategoricalDtype):
+        order = _column_values(pd.Series(column.cat.categories))
+        values = [value for value in order if value in counts]
+    elif is_datetime64_any_dtype(column.dtype) or is_numeric_dtype(column.dtype):
+        values = sorted(counts)
+    else:
+        values = sorted(counts, key=lambda value: (-counts[value], str(value)))
+    result = [(value, counts[value]) for value in values]
+    return result + ([(None, n_missing)] if n_missing else [])
+
+
+def filter_field(field, metadata):
+    """Describe a column for a control to filter by it.
+
+    Parameters
+    ----------
+    field : Field
+        The column.
+    metadata : pd.DataFrame
+        The point metadata.
+
+    Returns
+    -------
+    dict
+        The field for JavaScript. For categories, it also has the ``values`` and
+        their ``counts``. For numbers and dates, there are the ``min`` and
+        ``step`` of a slider and the number of steps, ``n_steps``; dates are in
+        milliseconds. ``point_values`` has the value of each point, if they are
+        not those of the metadata.
+    """
+    field = field.resolve(metadata)
+    column = metadata[field.name]
+    result = field.to_dict()
+    if field.kind == "category":
+        categories = _page_categories(column)
+        result["values"] = [value for value, _ in categories]
+        result["counts"] = [count for _, count in categories]
+        return result
+    if field.kind == "text":
+        return result
+
+    is_date = field.kind == "date"
+    if is_date:
+        dates = _naive_dates(column)
+        numbers = (dates - pd.Timestamp(0)) / pd.Timedelta(milliseconds=1)
+        numbers = numbers.to_numpy(dtype=float)
+    else:
+        numbers = column_as(column, "number").to_numpy(dtype=float, na_value=np.nan)
+        numbers = np.where(np.isfinite(numbers), numbers, np.nan)
+    if field.kind != infer_kind(column):
+        result["point_values"] = [None if np.isnan(x) else x for x in numbers.tolist()]
+    present = numbers[~np.isnan(numbers)]
+    if len(present) == 0:
+        return {**result, "min": None}
+
+    low, high = present.min(), present.max()
+    if is_date:
+        # Days, unless the dates are within a few of them
+        units = [1000 * s for s in (1, 60, 600, 3600, 86400)]
+        step = next((u for u in units if (high - low) / u <= 1000), units[-1])
+        if (present % units[-1] == 0).all():
+            step = units[-1]
+        decimals = 0
+    else:
+        # A power of ten, for 200 to 2000 steps
+        exponent = int(np.floor(np.log10((high - low) / 200))) if high > low else 0
+        if (present == np.round(present)).all():
+            exponent = max(exponent, 0)
+        step = 10.0**exponent
+        decimals = max(-exponent, 0)
+    if high == low:
+        return {**result, "min": low, "step": step, "n_steps": 0, "decimals": 20}
+    start = np.floor(low / step + 1e-9) * step
+    n_steps = int(np.ceil((high - start) / step - 1e-9))
+    return {
+        **result,
+        "min": round(start, decimals),
+        "step": step,
+        "n_steps": n_steps,
+        "decimals": decimals,
+    }
+
+
+def filter_for_page(field, value, metadata):
+    """Check the filter of a field, and convert it for the page.
+
+    Parameters
+    ----------
+    field : Field
+        The column.
+    value : tuple, list or str
+        See ``initial`` of :class:`~datamapplot.FilterWidget`.
+    metadata : pd.DataFrame
+        The point metadata.
+
+    Returns
+    -------
+    list or str
+        A list of values, ``[from, to]``, or a text.
+    """
+    field = field.resolve(metadata)
+    name = field.name
+    if field.kind == "text":
+        if not isinstance(value, str):
+            raise ValueError(f"The filter of {name!r} must be a text, not {value!r}.")
+        return value
+    if field.kind == "category":
+        given = (
+            list(value)
+            if isinstance(value, (list, tuple, set, np.ndarray))
+            else [value]
+        )
+        values = [item for item, _ in _page_categories(metadata[name])]
+        found = []
+        for item in given:
+            missing = item is None or (isinstance(item, float) and np.isnan(item))
+            if isinstance(item, (pd.Timestamp, np.datetime64, date)):
+                # Dates may be on the page with or without a time
+                matches = [
+                    v for v in values if v and pd.Timestamp(v) == pd.Timestamp(item)
+                ]
+            else:
+                matches = [
+                    v
+                    for v in values
+                    if (v is None if missing else v == item or str(v) == str(item))
+                ]
+            if not matches:
+                shown = ", ".join(repr(v) for v in values[:10])
+                more = ", ..." if len(values) > 10 else ""
+                raise ValueError(
+                    f"{name!r} has no value {item!r}. The values are: {shown}{more}"
+                )
+            found.append(matches[0])
+        return found
+
+    if isinstance(value, str) or not hasattr(value, "__len__") or len(value) != 2:
+        raise ValueError(
+            f"The filter of {name!r} must be (from, to), where either can be None, "
+            f"not {value!r}."
+        )
+    convert = _page_date if field.kind == "date" else float
+    try:
+        low, high = [None if end is None else convert(end) for end in value]
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"The filter of {name!r} is not a range of {field.kind}s: {value!r}"
+        ) from error
+    if low is not None and high is not None and low > high:
+        raise ValueError(f"The filter of {name!r} ends before it begins: {value!r}.")
+    return [low, high]
+
+
+def _page_date(value):
+    timestamp = pd.Timestamp(value)
+    if timestamp is pd.NaT:
+        raise ValueError("not a date")
+    timestamp = timestamp.tz_localize(None)
+    has_time = timestamp != timestamp.normalize()
+    return timestamp.strftime("%Y-%m-%dT%H:%M:%S" if has_time else "%Y-%m-%d")
