@@ -33,6 +33,8 @@ def build_page(output_dir=".", **kwargs):
     # Dates as text, two hours apart
     metadata["time"] = [f"2020-03-0{1 + c // 3} {10 + 2 * (c % 3)}:30" for c in cluster]
     metadata["empty"] = np.nan
+    metadata["year"] = 2000 + cluster
+    metadata["tiny"] = cluster * 1e-6
     script = "javascript:window.injected=true"
     metadata["picture"] = np.where(cluster == 1, script, IMAGE)
     metadata["page"] = [
@@ -63,6 +65,8 @@ def build_page(output_dir=".", **kwargs):
                     Field("time", kind="date"),
                     "constant",
                     "empty",
+                    "year",
+                    "tiny",
                 ],
                 title="More filters",
                 show_counts=False,

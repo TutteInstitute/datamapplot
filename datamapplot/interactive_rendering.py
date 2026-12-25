@@ -1479,6 +1479,7 @@ def render_html(
     hidden_widget_ids = []
     widget_js_deps = set()
     widget_css_deps = set()
+    widget_urls = []
 
     # Embed local logos (and, in offline mode, remote ones) as data URIs.
     logo = prepare_logo(logo, offline_mode)
@@ -1589,6 +1590,13 @@ def render_html(
         widget_deps = collect_widget_dependencies(all_widgets)
         widget_js_deps = widget_deps.get("js_files", set())
         widget_css_deps = widget_deps.get("css_files", set())
+        # In the order given: some scripts depend on earlier ones
+        widget_urls = [
+            dependency
+            for widget in all_widgets
+            for dependency in widget.dependencies or []
+            if dependency in widget_deps["external_js"]
+        ]
 
         # Legacy widget flags
         (
@@ -1657,6 +1665,12 @@ def render_html(
             widget_css_dependencies=widget_css_deps,
         ),
     }
+
+    for url in widget_urls:
+        kind = "css" if urlparse(url).path.endswith(".css") else "js"
+        urls = dependencies_ctx[f"{kind}_dependency_urls"]
+        if url not in urls:
+            urls.append(url)
 
     # Use modular template with includes
     template = _get_template(use_modular=True)

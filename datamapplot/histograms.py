@@ -122,6 +122,12 @@ def generate_bins_from_numeric_data(
         bin_ids, bin_edges = pd.cut(
             _as_series(data), bins=n_bins, labels=False, retbins=True
         )
+        # pandas puts the first edge a little below the data, to include the lowest
+        # value; readers would see a range from -7 for values from 9. If all values
+        # are the same, the bins are around that one.
+        if data.min() < data.max():
+            edges = [data.min(), *bin_edges[1:]]
+            bin_edges = pd.DatetimeIndex(edges) if is_temporal else np.array(edges)
     else:
         from_value, to_value = histogram_range
         if is_temporal:
