@@ -25,7 +25,12 @@ for (const { name: pageName, title, scripts } of PAGES) test(title, async ({ pag
   page.on('console', (m) => { if (m.type() === 'error') record(m.text()); });
 
   const response = await page.goto(`http://localhost:8000/${pageName}.html`, { timeout: 60_000 });
+  // The Python test that builds the page is skipped where pandas crashes on dates.
+  test.skip(response.status() === 404, 'the page was not built');
   expect(response.status()).toBe(200);
+  // Headless Firefox on Windows can expose the WebGL 2 API but fail to create a context.
+  const hasWebGL2 = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
+  test.skip(!hasWebGL2, 'the map requires a WebGL 2 context');
   for (const script of scripts) {
     await page.addScriptTag({ path: path.resolve(__dirname, '..', script) });
   }
