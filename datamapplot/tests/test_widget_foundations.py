@@ -548,18 +548,19 @@ def test_colormap_swatches_match_the_legend():
     assert "swatchColors" not in continuous
 
 
-@pytest.mark.parametrize(
-    "data",
-    [
-        np.arange(0, 1001),
-        pd.Series(pd.date_range("2020-01-01", "2024-01-01")),
-    ],
-)
-def test_bins_begin_with_the_lowest_value(data):
+def check_bins_span(data):
     bins, bin_ids = generate_bins_from_numeric_data(data, 10)
     assert bins["min_value"].iloc[0] == data[0]
     assert bins["max_value"].iloc[-1] == data[len(data) - 1]
     assert (bin_ids >= 0).all()
+
+
+def test_bins_begin_with_the_lowest_value():
+    check_bins_span(np.arange(0, 1001))
+
+
+def test_bins_begin_with_the_lowest_date(pandas_datetimes):
+    check_bins_span(pd.Series(pd.date_range("2020-01-01", "2024-01-01")))
 
 
 def test_bins_of_a_single_value():
