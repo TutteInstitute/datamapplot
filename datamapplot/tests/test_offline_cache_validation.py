@@ -20,6 +20,7 @@ import datamapplot
 from datamapplot import offline_mode_caching
 from datamapplot.interactive_helpers import (
     get_google_font_for_embedding,
+    get_js_dependency_urls,
     prepare_fonts,
     prepare_offline_mode_data,
 )
@@ -243,6 +244,24 @@ class TestPrepareOfflineModeData(unittest.TestCase):
         self.assertIsNone(result["offline_mode_data"])
 
 
+class TestExtraJsDependencies(unittest.TestCase):
+    def test_dependency_order_and_deduplication(self):
+        required = get_js_dependency_urls(False, False, False)
+        extra = ["https://example.com/library.js", "https://example.com/plugin.js"]
+        urls = get_js_dependency_urls(
+            False,
+            False,
+            False,
+            extra_js_dependencies=[extra[0], required[0], extra[1], extra[0]],
+        )
+        self.assertEqual(urls, required + extra)
+
+    def test_single_dependency_url(self):
+        url = "https://example.com/library.js"
+        urls = get_js_dependency_urls(False, False, False, extra_js_dependencies=url)
+        self.assertEqual(urls[-1], url)
+
+
 class TestInteractivePlotWithStaleCache(unittest.TestCase):
     """End-to-end: the failure reported in issue #205."""
 
@@ -295,6 +314,59 @@ class TestInteractivePlotWithStaleCache(unittest.TestCase):
             offline_mode_js_data_file=self.js_cache_file(_current_js_cache()),
         )
         self.assertIsInstance(fig, datamapplot.interactive_rendering.InteractiveFigure)
+
+    def test_extra_js_dependencies_are_embedded_offline(self):
+        urls = ["https://example.com/library.js", "https://example.com/plugin.js"]
+        cache = _current_js_cache()
+        cache.update(_js_cache(urls))
+        cache[urls[0]]["encoded_content"] = "bGlicmFyeQ=="
+        cache[urls[1]]["encoded_content"] = "cGx1Z2lu"
+        with patch(
+            "requests.Session.request", side_effect=AssertionError("network used")
+        ):
+            fig = datamapplot.create_interactive_plot(
+                self.data_coords,
+                self.labels,
+                offline_mode=True,
+                offline_mode_js_data_file=self.js_cache_file(cache),
+                extra_js_dependencies=[urls[0], urls[1], urls[0]],
+            )
+        html = str(fig)
+        self.assertIn("bGlicmFyeQ==", html)
+        self.assertIn("cGx1Z2lu", html)
+        self.assertLess(html.index("bGlicmFyeQ=="), html.index("cGx1Z2lu"))
+        for url in urls:
+            self.assertEqual(html.count(f"Base64 encoded content from {url}"), 1)
+            self.assertNotIn(f'<script src="{url}"', html)
+
+    def test_uncached_extra_dependency_raises(self):
+        url = "https://example.com/uncached.js"
+        with self.assertRaises(OfflineCacheError) as ctx:
+            datamapplot.create_interactive_plot(
+                self.data_coords,
+                self.labels,
+                offline_mode=True,
+                offline_mode_js_data_file=self.js_cache_file(_current_js_cache()),
+                extra_js_dependencies=[url],
+            )
+        self.assertEqual(ctx.exception.missing_urls, [url])
+
+    def test_extra_js_dependencies_are_script_tags_online(self):
+        urls = ["https://example.com/library.js", "https://example.com/plugin.js"]
+        with patch(
+            "datamapplot.interactive_helpers.get_google_font_for_embedding",
+            return_value="",
+        ):
+            fig = datamapplot.create_interactive_plot(
+                self.data_coords,
+                self.labels,
+                extra_js_dependencies=urls,
+            )
+        html = str(fig)
+        tags = [f'<script src="{url}"></script>' for url in urls]
+        self.assertIn(tags[0], html)
+        self.assertIn(tags[1], html)
+        self.assertLess(html.index(tags[0]), html.index(tags[1]))
 
     def test_label_font_weights_use_cached_faces(self):
         faces = [dict(FONT_CACHE["Roboto"][0], weight=w) for w in ("400", "800")]
