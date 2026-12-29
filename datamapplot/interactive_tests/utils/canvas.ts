@@ -1,11 +1,14 @@
 import { Page } from '@playwright/test';
 
+// The map itself: the annotation widget draws on a canvas of its own above it.
+const MAP_CANVAS = '#deck-container canvas:not(.annotation-overlay-canvas)';
+
 export const waitForDeckGL = async (page:Page, testInfo?:any) => {
-  const canvas = page.locator('#deck-container canvas');
+  const canvas = page.locator(MAP_CANVAS);
   await canvas.waitFor({ state: 'visible', timeout: 180_000 });
 
-  const deckReady = await page.evaluate((projectName) => {
-    const canvas = document.querySelector('#deck-container canvas');
+  const deckReady = await page.evaluate(({ projectName, selector }) => {
+    const canvas = document.querySelector(selector) as HTMLCanvasElement;
     if (!canvas) return { ready: false, error: 'No canvas' };
 
     const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
@@ -27,13 +30,13 @@ export const waitForDeckGL = async (page:Page, testInfo?:any) => {
     //     extensions: !!gl.getSupportedExtensions()
     //   }
     };
-  }, testInfo?.project.name);
+  }, { projectName: testInfo?.project.name, selector: MAP_CANVAS });
 
   return deckReady;
 };
 
 export const waitForCanvas = async (page:Page) => {
-  const canvas = page.locator('#deck-container canvas');
+  const canvas = page.locator(MAP_CANVAS);
   await canvas.waitFor({ state: 'visible', timeout: 180_000 });
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(500); // Additional wait for stability
