@@ -1416,6 +1416,7 @@ class DataMap {
     // Hide or restore the density overview tile layers depending on whether
     // there is now an active selection to display.
     if (suppressOverview) {
+      this._densityLayerKey = null;  // draw the tiles again afterwards, even in the same view
       for (let i = 0; i < this._densityTileLayers.length; i++) {
         const oldLayer = this._densityTileLayers[i];
         const layerIdx = this.layers.indexOf(oldLayer);
