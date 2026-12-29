@@ -9,6 +9,14 @@ window.widgetChecks = (() => {
     if (a !== b) throw new Error(`${what}: got ${a.slice(0, 300)}, expected ${b.slice(0, 300)}`);
   };
   const ok = (value, what) => { if (!value) throw new Error(what); };
+  // Wait for something that takes frames to happen: they are slow without a GPU
+  const until = async (test, what) => {
+    const end = performance.now() + 15000;
+    while (!test()) {
+      ok(performance.now() < end, `not in time: ${typeof what === 'function' ? what() : what}`);
+      await wait(50);
+    }
+  };
   const selected = () => [...datamap.getSelectedIndices()].map(Number).sort((a, b) => a - b);
   const where = (test) => [...Array(600).keys()].filter(test);
   const shown = () => {
@@ -445,6 +453,6 @@ window.widgetChecks = (() => {
       && datamap.deckgl.viewManager && datamap.widgets && $('#topic-tree-body-2')),
     run: (name) => checks[name](),
     add: (more) => Object.assign(checks, more),
-    tools: { wait, $, $$, same, ok, selected, where, select, type, button, shown },
+    tools: { wait, until, $, $$, same, ok, selected, where, select, type, button, shown },
   };
 })();

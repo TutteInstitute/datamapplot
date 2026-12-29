@@ -1,7 +1,7 @@
 // Checks of widget options, run inside the page of widget_options.py by
 // tests/widget_behaviour.spec.ts, after widget_checks.js, whose tools it uses.
 window.widgetChecks = (({ tools }) => {
-  const { wait, $, $$, same, ok, selected, where, type } = tools;
+  const { wait, until, $, $$, same, ok, selected, where, type } = tools;
   const widget = (id) => {
     const found = datamap.widgets[id];
     ok(found, `no widget ${id}`);
@@ -13,6 +13,10 @@ window.widgetChecks = (({ tools }) => {
     await type('#text-search', '');
     same(selected(), [], 'cleared');
   };
+  const zoomed = (from, what) => until(
+    () => datamap.getViewState().zoom > from,
+    () => `${what}, from ${from} to ${datamap.getViewState().zoom}`,
+  );
   // Its months: 100 points each, from January, but for 6 points without a date
   const cluster = (...numbers) => where((i) => numbers.includes(i % 6));
   const pointer = (element, kind, [x, y]) => {
@@ -44,8 +48,7 @@ window.widgetChecks = (({ tools }) => {
       const before = datamap.getViewState();
       await type('#text-search-2', '^Item (6|12) ');
       same(selected(), [6, 12], 'pattern');
-      await wait(1200);
-      ok(datamap.getViewState().zoom > before.zoom + 1, 'zoomed to the results');
+      await zoomed(before.zoom + 1, 'zoomed to the results');
       await type('#text-search-2', '^item 6 ');
       same(selected(), [], 'case sensitive');
       same(text('#search-count-2'), 'No results', 'number of results');
@@ -104,9 +107,8 @@ window.widgetChecks = (({ tools }) => {
     'the histogram can be resized': async () => {
       const { container, width } = widget('d3histogram');
       container.style.width = `${parseFloat(getComputedStyle(container).width) + 100}px`;
-      await wait(300);
       const chart = widget('d3histogram');
-      ok(Math.abs(chart.width - width - 100) < 20, `width: ${width}, then ${chart.width}`);
+      await until(() => Math.abs(chart.width - width - 100) < 20, () => `width: ${width}, then ${chart.width}`);
       same(Number(container.querySelector('svg').getAttribute('width')), chart.width + 33, 'drawing');
     },
 
@@ -205,12 +207,10 @@ window.widgetChecks = (({ tools }) => {
       const before = ink();
       ok(before > 0, 'points');
       datamap.addSelection([1, 2, 3], 'check', { mode: 'replace' });
-      await wait(200);
-      ok(ink() < 0.5 * before, 'other points are faint');
+      await until(() => ink() < 0.5 * before, 'other points are faint');
       await clear();
-      await wait(200);
       // Browsers may draw a canvas slightly differently once it has been read
-      ok(Math.abs(ink() / before - 1) < 0.1, 'as before');
+      await until(() => Math.abs(ink() / before - 1) < 0.1, 'as before');
     },
 
     'the logo is a link': async () => {
@@ -247,8 +247,7 @@ window.widgetChecks = (({ tools }) => {
       same(text('#selection-display-2 li'), '1007Points: 10.0', 'fields');
       const { zoom } = datamap.getViewState();
       $('#selection-display-2 li').click();
-      await wait(1200);
-      ok(datamap.getViewState().zoom > zoom, 'zoomed');
+      await zoomed(zoom, 'zoomed to the point');
       tools.select([3]);
       await wait(200);
       same(text('#selection-display-2 li'), '1003', 'without missing values');
