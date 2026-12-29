@@ -1,6 +1,7 @@
 from datamapplot.widget_helpers import (
-    load_widget_config_from_json,
-    validate_widget_layout,
+    as_widget_list,
+    resolve_widget_layout,
+    widget_type_of,
 )
 from datamapplot.widgets import TopicTreeWidget
 import numpy as np
@@ -550,30 +551,20 @@ def create_interactive_plot(
     data_map_coords = (30.0 / raw_data_scale) * (
         data_map_coords - np.mean(data_map_coords, axis=0)
     )
-    if (
-        "widgets" in render_html_kwds
-        or "widget_layout" in render_html_kwds
-        or "default_widget_config" in render_html_kwds
-    ):
-        if "default_widget_config" in render_html_kwds:
-            default_widget_config = render_html_kwds["default_widget_config"]
-            if isinstance(default_widget_config, (str, Path)):
-                default_config = load_widget_config_from_json(default_widget_config)
-            elif isinstance(default_widget_config, dict):
-                default_config = validate_widget_layout(default_widget_config)
-            else:
-                default_config = {}
-        else:
-            default_config = {}
-        topic_tree_widget_exists = any(
-            isinstance(widget, TopicTreeWidget)
-            for widget in render_html_kwds.get("widgets", [])
-        ) or any(
-            widget_id == "topic_tree" and not widget_config._positional_only
-            for widget_id, widget_config in default_config.items()
-        )
-    else:
-        topic_tree_widget_exists = False
+    # An iterator can only be read once, and the widgets are needed again.
+    plot_widgets = as_widget_list(render_html_kwds.get("widgets"))
+    if render_html_kwds.get("widgets") is not None:
+        render_html_kwds["widgets"] = plot_widgets
+    layout = resolve_widget_layout(
+        render_html_kwds.get("default_widget_config"),
+        render_html_kwds.get("widget_layout"),
+    )
+    topic_tree_widget_exists = any(
+        isinstance(widget, TopicTreeWidget) for widget in plot_widgets
+    ) or any(
+        widget_type_of(key) == "topic_tree" and not config._positional_only
+        for key, config in layout.items()
+    )
     enable_topic_tree = enable_topic_tree or topic_tree_widget_exists
 
     if len(label_layers) == 0:

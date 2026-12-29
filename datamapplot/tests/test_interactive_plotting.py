@@ -199,6 +199,22 @@ def test_widget_gallery(html_dir):
 
 
 @pytest.mark.interactive
+@pytest.mark.usefixtures("pandas_datetimes")
+def test_widget_behaviour_page(html_dir):
+    """Build the page for interactive_tests/tests/widget_behaviour.spec.ts."""
+    path = (
+        Path(__file__).parent.parent / "interactive_tests" / "widget_behaviour.py"
+    )
+    spec = importlib.util.spec_from_file_location("widget_behaviour", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    html_content = module.build_page(html_dir).read_text(encoding="utf-8")
+    validation = validate_html_structure(html_content)
+    assert validation["is_valid"], f"HTML validation failed: {validation}"
+
+
+@pytest.mark.interactive
 def test_interactive_arxiv_ml_topic_tree(
     examples_dir,
     mock_image_requests,
@@ -354,16 +370,18 @@ class TestRenderHtmlBasic:
         simple_point_data[["r", "g", "b"]] = np.uint8(128)
         labels = pd.DataFrame(
             {
-                "label": ["Atlas\nCafé", "Café\nAtlas"],
-                "x": 0.0,
-                "y": 0.0,
+                # The last label is for the glyph test ("j" has ink to the left
+                # of its origin). It is green, so the ink counts ignore it.
+                "label": ["Atlas\nCafé", "Café\nAtlas", "j"],
+                "x": [0.0, 0.0, 1.0],
+                "y": [0.0, 0.0, 1.0],
                 "size": 20,
-                "r": [255, 0],
-                "g": 0,
-                "b": [0, 255],
+                "r": [255, 0, 0],
+                "g": [0, 0, 255],
+                "b": [0, 255, 0],
                 "a": 255,
-                "layerIdx": [0, 1],
-                "relatedPoints": [[0], [1]],
+                "layerIdx": [0, 1, 0],
+                "relatedPoints": [[0], [1], [2]],
             }
         )
         html = render_html(

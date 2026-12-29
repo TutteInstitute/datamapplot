@@ -12,6 +12,13 @@ function getLayerIndex(object) {
   return -1;
 }
 
+/** Escape text for use in HTML, including attribute values. */
+function escapeHtml(text) {
+  return String(text ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+}
+
 /**
  * WidgetRegistry - A simple pub/sub system for widget communication
  * 
@@ -247,6 +254,22 @@ class DataMap {
     this._viewStateListeners = new Map();
     this._hoverListeners = new Map();
     this._clickListeners = new Map();
+    this._selectionListeners = new Map();
+    this._pendingLassoHandlers = [];
+    this._pointColorsListeners = new Map();
+
+    // Histograms showing the selection, by the id of their own selection.
+    this._histograms = new Map();
+    // Search boxes: lower-cased values by field, whether each also filters the
+    // labels, and searches to run once the metadata is there.
+    this._searchArrays = new Map();
+    this._searchFiltersLabels = new Map();
+    this._pendingSearches = new Map();
+    // Resolved once addMetaData has been called
+    this.metaDataLoaded = new Promise(resolve => { this._resolveMetaDataLoaded = resolve; });
+    // Opacities chosen by the user for layers whose own opacity depends on the
+    // zoom (with a density overview).
+    this._layerOpacityScale = {};
     this.deckgl.setProps({
       onViewStateChange: (params) => {
         for (const handler of this._viewStateListeners.values()) {
@@ -296,8 +319,12 @@ class DataMap {
    * this after setting initialViewState via setProps to keep every
    * subsystem (annotation overlay, minimap, hex zoom, etc.) in sync.
    * @param {Object} viewState  The new view state object.
+   * @param {Object} options
+   * @param {boolean} options.force  Update the density overview even if the
+   *   zoom has not changed.
    */
-  notifyViewStateChange(viewState) {
+  notifyViewStateChange(viewState, { force = false } = {}) {
+    if (force) this._densityOverviewLastT = null;
     for (const handler of this._viewStateListeners.values()) {
       try { handler({ viewState }); } catch (e) {
         console.error('Error in viewStateChange listener:', e);
@@ -337,6 +364,67 @@ class DataMap {
    */
   offClick(id) {
     this._clickListeners.delete(id);
+  }
+
+  /**
+   * Register a named listener called after the selection changes.
+   * @param {string} id   Unique key.
+   * @param {Function} handler  Called with no arguments.
+   */
+  onSelectionChange(id, handler) {
+    this._selectionListeners.set(id, handler);
+  }
+
+  /** Remove a selection-change listener by id. */
+  offSelectionChange(id) {
+    this._selectionListeners.delete(id);
+  }
+
+  /**
+   * Register a named listener called after the point colours change (e.g. a
+   * different colormap).
+   * @param {string} id   Unique key.
+   * @param {Function} handler  Called with no arguments.
+   */
+  onPointColorsChange(id, handler) {
+    this._pointColorsListeners.set(id, handler);
+  }
+
+  /** Remove a point-colours-change listener by id. */
+  offPointColorsChange(id) {
+    this._pointColorsListeners.delete(id);
+  }
+
+  _emit(listeners, name) {
+    for (const handler of listeners.values()) {
+      try { handler(); } catch (e) {
+        console.error(`Error in ${name} listener:`, e);
+      }
+    }
+  }
+
+  /** The current deck.gl viewport, or null before the first render. */
+  getViewport() {
+    const { viewManager } = this.deckgl;
+    return (viewManager && viewManager.getViewports()[0]) || null;
+  }
+
+  /** The current { longitude, latitude, zoom }. */
+  getViewState() {
+    const v = this.getViewport() || this.deckgl.props.initialViewState;
+    return { longitude: v.longitude, latitude: v.latitude, zoom: v.zoom };
+  }
+
+  /**
+   * Move the map.
+   * @param {Object} viewState  { longitude, latitude, zoom }, and any deck.gl
+   *   transition options.
+   * @param {Object} options
+   * @param {boolean} options.notify  Whether to call the view-state listeners.
+   */
+  setViewState(viewState, { notify = true } = {}) {
+    this.deckgl.setProps({ initialViewState: { pitch: 0, bearing: 0, ...viewState } });
+    if (notify) this.notifyViewStateChange(viewState, { force: true });
   }
 
   addPoints(pointData, {
@@ -803,14 +891,67 @@ class DataMap {
     }
 
     //  if search is enabled, add search data array
+    this._searchArrays.clear();
     if (this.searchField) {
-      this.searchArray = this.metaData[this.searchField].map(d => d.toLowerCase());
+      this.searchArray = this._getSearchArray(this.searchField);
+    }
+    const pendingSearches = [...this._pendingSearches.values()];
+    this._pendingSearches.clear();
+    pendingSearches.forEach(search => search());
+    this._resolveMetaDataLoaded();
+  }
+
+  /** The values of a metadata column as lower-case text. */
+  _getSearchArray(field) {
+    if (!this._searchArrays.has(field)) {
+      const values = (this.metaData && this.metaData[field]) || [];
+      this._searchArrays.set(field, Array.from(values, v => String(v ?? '').toLowerCase()));
+    }
+    return this._searchArrays.get(field);
+  }
+
+  /**
+   * Make a text input search the points. Does nothing if there is no such
+   * input, or it is connected already.
+   * @param {Object} options
+   * @param {string} options.inputId  The id of the input; also the key of its
+   *   selection, e.g. for addSelectionHandler.
+   * @param {string} options.checkboxId  The id of the "Filter labels" checkbox,
+   *   if any.
+   * @param {string} options.field  The metadata column to search.
+   */
+  connectSearch({ inputId, checkboxId = null, field = this.searchField }) {
+    const input = document.getElementById(inputId);
+    if (!input || input.dataset.searchConnected) return;
+    input.dataset.searchConnected = 'true';
+    const checkbox = checkboxId && document.getElementById(checkboxId);
+    const search = () => this.searchText(input.value, {
+      itemId: inputId,
+      field,
+      filterLabels: checkbox ? checkbox.checked : undefined,
+    });
+    let timer;
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(search, 250);
+    });
+    if (checkbox) {
+      checkbox.checked = false;
+      checkbox.addEventListener('change', () => {
+        if (inputId === this.searchItemId) this.filterLabelsOnSearch = checkbox.checked;
+        search();
+      });
     }
   }
 
+  /**
+   * Let a histogram show the distribution of the selection. Each histogram
+   * follows the selections made elsewhere, and keeps its own.
+   */
   connectHistogram(histogramItem) {
     this.histogramItem = histogramItem;
     this.histogramItemId = histogramItem.state.chart.chartContainerId;
+    this._histograms.set(this.histogramItemId, histogramItem);
   }
 
   addBackgroundImage(image, bounds) {
@@ -828,9 +969,13 @@ class DataMap {
     this.deckgl.setProps({ layers: [...this.layers] });
   }
 
-  addDensityOverview(tilePyramids, fullBounds, crossfadeRange, pointSize, dataXRange, dataYRange, tileResolution, targetRadiusMin, targetLineWidthMin) {
+  addDensityOverview(tilePyramids, fullBounds, crossfadeRange, pointSize, dataXRange, dataYRange, tileResolution, targetRadiusMin, targetLineWidthMin, fadeLevels = null) {
     // tilePyramids: { field: [ [level0_tiles], [level1_tiles], ... ] }
     //   each tile: { row, col, bounds: [left,bottom,right,top], image: uri }
+    // fullBounds: [xmin, ymin, xmax, ymax] of the pyramid.
+    // fadeLevels: [start, end] of the fade to points, in pyramid levels
+    //   (level L is shown at native resolution at L), computed from how
+    //   crowded the points are; null to time the fade by point size.
     this._densityTilePyramids = tilePyramids;
     this._densityFullBounds = fullBounds;
     this._densityTileResolution = tileResolution;
@@ -839,117 +984,277 @@ class DataMap {
     this._densityOverviewLastT = null;
     this._densityOverviewSuppressed = false;
     this._densityCurrentField = "none";
+    this._densityUserVisible = true;
+    this._densityTileLayers = [];
+    this._densityTileIndex = {};      // field -> [Map("row,col" -> tile) per level]
+    this._densityImages = new Map();  // image uri -> { image, bytes, used, ready }
+    this._densityClock = 0;
+    this._densityImageBudget = 768 * 1024 * 1024;  // decoded bytes kept in memory
+    this._densityLayerKey = null;
+    this._densityRefreshQueued = false;
 
     const currentZoom = this.deckgl.viewManager
       ? this.deckgl.viewManager.getViewState().zoom
       : this.deckgl.props.initialViewState.zoom;
 
-    // Auto-compute crossfade range
-    if (crossfadeRange == null) {
-      const vw = this.deckgl.canvas ? this.deckgl.canvas.clientWidth : 1500;
-      const pixelsPerUnit = vw / dataXRange;
-      const pixelRadiusAtZ0 = pointSize * pixelsPerUnit;
-      const targetPixelRadius = 1.0;
-      const zoomToVisible = Math.log2(targetPixelRadius / Math.max(pixelRadiusAtZ0, 1e-12));
-      // Extend the crossfade well beyond the point-visible threshold so
-      // the density-to-points transition feels gradual rather than abrupt.
-      crossfadeRange = Math.max(3.0, zoomToVisible * 1.5);
-    }
+    // In deck.gl's MapView a degree of longitude spans 512 / 360 common
+    // units, and one common unit is 2^zoom pixels.  Level L of the pyramid
+    // has tileResolution * 2^L pixels across the longer data axis, so it is
+    // shown at its native resolution at zoom levelZoom0 + L.
+    const commonPerDegree = 512 / 360;
+    const dataExtent = Math.max(dataXRange, dataYRange);
+    this._densityLevelZoom0 = Math.log2(tileResolution / (commonPerDegree * dataExtent));
 
-    const crossfadeStart = currentZoom;
-    const crossfadeEnd = currentZoom + crossfadeRange;
+    // The overview stays fully opaque until the fade starts and is gone by
+    // its end.  Without fadeLevels the fade ends when points (sized in common
+    // units, so pointSize * 2^zoom pixels in radius) reach 2 pixels, and
+    // lasts 2.5 zoom levels.  An explicit crossfadeRange sets its length.
+    let fadeStart, fadeEnd;
+    if (fadeLevels) {
+      fadeStart = this._densityLevelZoom0 + fadeLevels[0];
+      fadeEnd = this._densityLevelZoom0 + fadeLevels[1];
+    } else {
+      fadeEnd = Math.log2(2 / Math.max(pointSize, 1e-12));
+      fadeStart = fadeEnd - 2.5;
+    }
+    if (crossfadeRange != null) fadeStart = fadeEnd - crossfadeRange;
+    const crossfadeStart = Math.max(currentZoom, fadeStart);
+    const crossfadeEnd = Math.max(fadeEnd, crossfadeStart + 0.5);
     this._densityOverviewConfig = { crossfadeStart, crossfadeEnd };
 
-    // Compute zoom thresholds for tile-level transitions.
-    // Each level doubles effective resolution, so each spans ~1 zoom level.
     const pyramid = tilePyramids["none"] || [];
-    const nLevels = pyramid.length;
-    this._densityZoomThresholds = [];
-    if (nLevels > 1) {
-      const levelStep = crossfadeRange / nLevels;
-      for (let i = 1; i < nLevels; i++) {
-        this._densityZoomThresholds.push(currentZoom + levelStep * i);
-      }
-    }
-    // Width (in zoom levels) of the cross-dissolve zone centred on each
-    // level threshold.  40% of a level-step keeps the blend smooth without
-    // requiring both levels visible for the full step.
-    this._densityLevelBlendWidth = nLevels > 1
-      ? Math.min(1.0, (crossfadeRange / nLevels) * 0.4)
-      : 0;
+    this._densityNumLevels = pyramid.length;
+    // Width (in zoom levels) of the cross-dissolve between adjacent levels.
+    this._densityLevelBlendWidth = this._densityNumLevels > 1 ? 0.3 : 0;
     this._densityCurrentLevel = 0;
-    this._densityBlendLevel = null;  // secondary level during cross-dissolve
+    this._densityBlendLevel = null;
 
-    // Create BitmapLayers for level 0
-    this._densityTileLayers = [];
-    this._setDensityTileLevel(0, 1.0);
+    // Keep the coarsest levels loaded: they are the fallback whenever the
+    // tiles for the current zoom are still loading.
+    for (const level of [0, 1]) {
+      for (const tile of (pyramid[level] || [])) this._densityRequestImage(tile.image);
+    }
+
+    const viewState = this.deckgl.viewManager
+      ? this.deckgl.viewManager.getViewState()
+      : this.deckgl.props.initialViewState;
+    this._updateDensityCrossfade(viewState);
 
     this.onViewStateChange('densityOverviewCrossfade', (params) => {
       this._updateDensityCrossfade(params.viewState);
     });
   }
 
-  _getDensityZoomLevel(zoom) {
-    for (let i = 0; i < this._densityZoomThresholds.length; i++) {
-      if (zoom < this._densityZoomThresholds[i]) return i;
+  // The finest level whose tiles are not shown magnified at this zoom, and
+  // the neighbouring level to blend with near a level change.
+  _densityLevelsForZoom(zoom) {
+    const n = this._densityNumLevels;
+    const position = zoom - this._densityLevelZoom0;  // level L is native at L
+    const clamp = (l) => Math.max(0, Math.min(n - 1, l));
+    const level = clamp(Math.ceil(position));
+    const halfBlend = this._densityLevelBlendWidth / 2;
+    // Level k hands over to k + 1 at position k.
+    const k = Math.round(position);
+    if (halfBlend > 0 && k >= 0 && k < n - 1 && Math.abs(position - k) < halfBlend) {
+      return { levelA: k, levelB: k + 1, blendT: 0.5 + (position - k) / this._densityLevelBlendWidth };
     }
-    return this._densityZoomThresholds.length;
+    return { levelA: level, levelB: null, blendT: 0 };
   }
 
-  _setDensityTileLevel(level, opacity) {
-    // Remove old density tile layers from the main layer list
-    this.layers = this.layers.filter(l => !l.id.startsWith('densityOverviewLayer_'));
-    this._densityTileLayers = [];
-    this._densityBlendLevel = null;
+  _densityViewBounds(viewState) {
+    const canvas = this.deckgl.canvas;
+    const width = viewState.width || (canvas ? canvas.clientWidth : 1500);
+    const height = viewState.height || (canvas ? canvas.clientHeight : 1000);
+    const viewport = new deck.WebMercatorViewport({
+      width, height,
+      longitude: viewState.longitude,
+      latitude: viewState.latitude,
+      zoom: viewState.zoom,
+      bearing: viewState.bearing || 0,
+      pitch: viewState.pitch || 0,
+    });
+    const [x0, y0, x1, y1] = viewport.getBounds();
+    // Include a margin so that panning shows already-loaded tiles.
+    const mx = (x1 - x0) * 0.25, my = (y1 - y0) * 0.25;
+    return [x0 - mx, y0 - my, x1 + mx, y1 + my];
+  }
 
-    const pyramid = this._densityTilePyramids[this._densityCurrentField]
-      || this._densityTilePyramids["none"] || [];
-    const tiles = pyramid[level] || [];
+  // Tiles of the current field at *level* that intersect *bounds*.
+  _densityVisibleTiles(level, bounds) {
+    const field = this._densityTilePyramids[this._densityCurrentField]
+      ? this._densityCurrentField : "none";
+    const pyramid = this._densityTilePyramids[field] || [];
+    if (!pyramid[level]) return [];
+    let index = this._densityTileIndex[field];
+    if (!index) index = this._densityTileIndex[field] = [];
+    if (!index[level]) {
+      index[level] = new Map(pyramid[level].map(t => [`${t.row},${t.col}`, t]));
+    }
+    const [xmin, ymin, xmax, ymax] = this._densityFullBounds;
+    const n = 2 ** level;
+    const tw = (xmax - xmin) / n, th = (ymax - ymin) / n;
+    const clamp = (v) => Math.max(0, Math.min(n - 1, v));
+    const c0 = clamp(Math.floor((bounds[0] - xmin) / tw));
+    const c1 = clamp(Math.floor((bounds[2] - xmin) / tw));
+    const r0 = clamp(Math.floor((bounds[1] - ymin) / th));
+    const r1 = clamp(Math.floor((bounds[3] - ymin) / th));
+    if (bounds[2] < xmin || bounds[0] > xmax || bounds[3] < ymin || bounds[1] > ymax) return [];
+    const tiles = [];
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const tile = index[level].get(`${r},${c}`);
+        if (tile) tiles.push(tile);
+      }
+    }
+    return tiles;
+  }
 
-    for (const tile of tiles) {
-      const layer = new deck.BitmapLayer({
-        id: `densityOverviewLayer_L${level}_R${tile.row}_C${tile.col}`,
-        bounds: tile.bounds,
-        image: tile.image,
-        opacity: opacity,
-        parameters: { depthTest: false },
+  // Start loading a tile image (if needed); returns its cache entry.
+  _densityRequestImage(uri) {
+    let entry = this._densityImages.get(uri);
+    if (!entry) {
+      entry = { image: null, bytes: 0, used: 0, ready: false };
+      this._densityImages.set(uri, entry);
+      const img = new Image();
+      img.src = uri;
+      img.decode().then(() => {
+        entry.image = img;
+        entry.bytes = img.naturalWidth * img.naturalHeight * 4;
+        entry.ready = true;
+        this._densityEvictImages();
+        this._densityScheduleRefresh();
+      }).catch((err) => {
+        console.warn('Density overview tile failed to load:', uri, err);
+        entry.ready = true;  // draw nothing for it rather than wait forever
+        this._densityScheduleRefresh();
       });
-      this._densityTileLayers.push(layer);
-      this.layers.push(layer);
     }
-
-    this._densityCurrentLevel = level;
-    this.layers.sort((a, b) => getLayerIndex(a) - getLayerIndex(b));
-    this.deckgl.setProps({ layers: [...this.layers] });
+    entry.used = ++this._densityClock;
+    return entry;
   }
 
-  // Show two adjacent tile levels simultaneously for a smooth cross-dissolve.
-  _setDensityDualLevel(levelA, opacityA, levelB, opacityB) {
-    this.layers = this.layers.filter(l => !l.id.startsWith('densityOverviewLayer_'));
-    this._densityTileLayers = [];
+  _densityTilesReady(tiles, load) {
+    let ready = true;
+    for (const tile of tiles) {
+      const entry = load ? this._densityRequestImage(tile.image) : this._densityImages.get(tile.image);
+      if (!entry || !entry.ready) ready = false;
+    }
+    return ready;
+  }
 
-    const pyramid = this._densityTilePyramids[this._densityCurrentField]
-      || this._densityTilePyramids["none"] || [];
+  // Drop the least recently used decoded tiles beyond the memory budget,
+  // keeping those currently drawn and the always-loaded coarse levels.
+  _densityEvictImages() {
+    let total = 0;
+    for (const entry of this._densityImages.values()) total += entry.bytes;
+    if (total <= this._densityImageBudget) return;
+    const keep = new Set(this._densityTileLayers.map(l => l.props.image && l.props.image.src));
+    for (const field of Object.keys(this._densityTilePyramids)) {
+      for (const level of [0, 1]) {
+        for (const tile of (this._densityTilePyramids[field][level] || [])) keep.add(tile.image);
+      }
+    }
+    const entries = [...this._densityImages.entries()]
+      .filter(([uri, e]) => e.ready && e.bytes > 0 && !keep.has(e.image.src) && !keep.has(uri))
+      .sort((a, b) => a[1].used - b[1].used);
+    for (const [uri, entry] of entries) {
+      if (total <= this._densityImageBudget) break;
+      total -= entry.bytes;
+      this._densityImages.delete(uri);
+    }
+  }
 
-    for (const [level, opacity] of [[levelA, opacityA], [levelB, opacityB]]) {
-      const tiles = pyramid[level] || [];
-      for (const tile of tiles) {
-        const layer = new deck.BitmapLayer({
-          id: `densityOverviewLayer_L${level}_R${tile.row}_C${tile.col}`,
-          bounds: tile.bounds,
-          image: tile.image,
-          opacity: opacity,
-          parameters: { depthTest: false },
-        });
-        this._densityTileLayers.push(layer);
-        this.layers.push(layer);
+  _densityScheduleRefresh() {
+    if (this._densityRefreshQueued) return;
+    this._densityRefreshQueued = true;
+    requestAnimationFrame(() => {
+      this._densityRefreshQueued = false;
+      this._densityRefresh();
+    });
+  }
+
+  // Choose and draw the overview tiles for the current view.  The tiles of
+  // the level matching the zoom are drawn once all of those in view have
+  // loaded; until then the finest level that is fully loaded stands in, so
+  // the overview never disappears while tiles load.
+  _densityRefresh() {
+    const viewState = this._densityViewState;
+    if (!viewState) return;
+    const opacity = this._densityOpacity * (this._layerOpacityScale.densityOverviewLayer ?? 1);
+    const plan = [];  // [level, tiles, opacity]
+
+    if (!this._densityOverviewSuppressed && opacity > 0.003) {
+      const bounds = this._densityViewBounds(viewState);
+      const { levelA, levelB, blendT } = this._densityLevelsForZoom(viewState.zoom);
+      const tilesA = this._densityVisibleTiles(levelA, bounds);
+      const readyA = this._densityTilesReady(tilesA, true);
+      let tilesB = [], readyB = false;
+      if (levelB !== null) {
+        tilesB = this._densityVisibleTiles(levelB, bounds);
+        readyB = this._densityTilesReady(tilesB, true);
+      }
+      if (levelB !== null && readyA && readyB) {
+        plan.push([levelA, tilesA, opacity * (1 - blendT)], [levelB, tilesB, opacity * blendT]);
+      } else {
+        const target = levelB !== null && blendT >= 0.5 ? levelB : levelA;
+        const targetTiles = target === levelA ? tilesA : tilesB;
+        if (this._densityTilesReady(targetTiles, false)) {
+          plan.push([target, targetTiles, opacity]);
+        } else {
+          // Coarser levels first (they load quickly), then finer ones that
+          // happen to be loaded already (e.g. just after zooming out).
+          const order = [];
+          for (let l = target - 1; l >= 0; l--) order.push(l);
+          for (let l = target + 1; l < this._densityNumLevels; l++) order.push(l);
+          for (const l of order) {
+            const tiles = this._densityVisibleTiles(l, bounds);
+            if (tiles.length && this._densityTilesReady(tiles, l < target)) {
+              plan.push([l, tiles, opacity]);
+              break;
+            }
+          }
+        }
       }
     }
 
-    this._densityCurrentLevel = levelA;
-    this._densityBlendLevel = levelB;
+    const key = plan.map(([l, tiles, op]) =>
+      `${l}:${op.toFixed(3)}:${tiles.map(t => t.image).join('|')}`).join(';')
+      + `;${this._densityCurrentField};${this._densityUserVisible}`;
+    if (key === this._densityLayerKey) return;
+    this._densityLayerKey = key;
+
+    const layers = [];
+    for (const [level, tiles, op] of plan) {
+      for (const tile of tiles) {
+        const entry = this._densityImages.get(tile.image);
+        if (!entry || !entry.image) continue;
+        layers.push(new deck.BitmapLayer({
+          id: `densityOverviewLayer_${this._densityCurrentField}_L${level}_R${tile.row}_C${tile.col}`,
+          bounds: tile.bounds,
+          image: entry.image,
+          opacity: op,
+          visible: this._densityUserVisible,
+          parameters: { depthTest: false },
+        }));
+      }
+    }
+    this.layers = this.layers.filter(l => !l.id.startsWith('densityOverviewLayer_'));
+    this.layers.push(...layers);
+    this._densityTileLayers = layers;
+    this._densityCurrentLevel = plan.length ? plan[0][0] : this._densityCurrentLevel;
+    this._densityBlendLevel = plan.length > 1 ? plan[1][0] : null;
     this.layers.sort((a, b) => getLayerIndex(a) - getLayerIndex(b));
     this.deckgl.setProps({ layers: [...this.layers] });
+  }
+
+  // The view as the user has moved it.  viewManager.getViewState() without a
+  // view id returns the initial view state, however far the map has moved.
+  _currentViewState() {
+    const manager = this.deckgl.viewManager;
+    const viewport = manager && manager.getViewports()[0];
+    return viewport
+      ? manager.getViewState(viewport.id)
+      : this.deckgl.props.initialViewState;
   }
 
   _updateDensityCrossfade(viewState) {
@@ -968,66 +1273,15 @@ class DataMap {
       ? 4 * rawT * rawT * rawT
       : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
 
-    // Skip update if t hasn't changed meaningfully
+    this._densityViewState = viewState;
+    this._densityOpacity = 1 - t;
+    // Tiles depend on the position as well as the zoom: refresh every time.
+    this._densityRefresh();
+
+    // Skip the point layer update if t hasn't changed meaningfully
     const quantized = Math.round(t * 200);
     if (quantized === this._densityOverviewLastT) return;
     this._densityOverviewLastT = quantized;
-
-    const overallOpacity = 1 - t;
-    const targetLevel = this._getDensityZoomLevel(zoom);
-    const halfBlend = this._densityLevelBlendWidth / 2;
-
-    // Determine whether we are inside a cross-dissolve zone around a
-    // level threshold.  If so, blend between the two adjacent levels.
-    let needDual = false;
-    let levelA = targetLevel;
-    let levelB = -1;
-    let blendT = 0; // 0 = fully levelA, 1 = fully levelB
-
-    if (halfBlend > 0) {
-      // Check threshold we just crossed into targetLevel
-      if (targetLevel > 0) {
-        const th = this._densityZoomThresholds[targetLevel - 1];
-        const d = zoom - th;
-        if (d >= 0 && d < halfBlend) {
-          levelA = targetLevel - 1;
-          levelB = targetLevel;
-          blendT = 0.5 + (d / this._densityLevelBlendWidth);
-          needDual = true;
-        }
-      }
-      // Check threshold we are approaching from targetLevel
-      if (!needDual && targetLevel < this._densityZoomThresholds.length) {
-        const th = this._densityZoomThresholds[targetLevel];
-        const d = th - zoom;
-        if (d >= 0 && d < halfBlend) {
-          levelA = targetLevel;
-          levelB = targetLevel + 1;
-          blendT = 0.5 - (d / this._densityLevelBlendWidth);
-          needDual = true;
-        }
-      }
-    }
-
-    if (needDual) {
-      const opA = overallOpacity * (1 - blendT);
-      const opB = overallOpacity * blendT;
-      this._setDensityDualLevel(levelA, opA, levelB, opB);
-    } else if (targetLevel !== this._densityCurrentLevel || this._densityBlendLevel !== null) {
-      // Exited a blend zone or changed level — snap to single level
-      this._setDensityTileLevel(targetLevel, overallOpacity);
-    } else {
-      // Same level, just update opacity on existing tile layers
-      for (let i = 0; i < this._densityTileLayers.length; i++) {
-        const oldLayer = this._densityTileLayers[i];
-        const idx = this.layers.indexOf(oldLayer);
-        if (idx !== -1) {
-          const updated = oldLayer.clone({ opacity: overallOpacity });
-          this.layers[idx] = updated;
-          this._densityTileLayers[i] = updated;
-        }
-      }
-    }
 
     // Update point layer opacity, radiusMinPixels, lineWidthMinPixels
     const origRadius = this._densityOverviewTargetRadiusMin;
@@ -1035,7 +1289,7 @@ class DataMap {
     const pointIdx = this.layers.indexOf(this.pointLayer);
     if (pointIdx !== -1) {
       const updatedPoints = this.pointLayer.clone({
-        opacity: t,
+        opacity: t * (this._layerOpacityScale.dataPointLayer ?? 1),
         radiusMinPixels: t * origRadius,
         lineWidthMinPixels: t * origLineWidth,
       });
@@ -1049,35 +1303,33 @@ class DataMap {
   _swapDensityOverviewImage(field) {
     if (!this._densityTilePyramids) return;
     this._densityCurrentField = field;
-    // Determine current opacity from one of the active tiles
-    const curOpacity = this._densityTileLayers.length > 0
-      ? (this._densityTileLayers[0].props.opacity !== undefined
-        ? this._densityTileLayers[0].props.opacity : 1.0)
-      : 1.0;
-    this._setDensityTileLevel(this._densityCurrentLevel, curOpacity);
+    this._densityLayerKey = null;
+    this._densityRefresh();
   }
 
-  async addSelectionHandler(callback, selectionKind = "lasso-selection", timeoutMs = 60000) {
-    const startTime = Date.now();
-
+  async addSelectionHandler(callback, selectionKind = "lasso-selection") {
     if (selectionKind === "lasso-selection") {
-      // Wait for the lasso selector to be available
-      while (!this.lassoSelector) {
-        if (Date.now() - startTime > timeoutMs) {
-          throw new Error('Timeout: lassoSelector did not become available within the specified timeout period');
-        }
-        await new Promise(resolve => setTimeout(resolve, 1000));
+      // The lasso selector is created once the points are loaded
+      if (this.lassoSelector) {
+        this.lassoSelector.registerSelectionHandler(callback);
+      } else {
+        this._pendingLassoHandlers.push(callback);
       }
-
-      this.lassoSelector.registerSelectionHandler(callback);
     } else {
       if (!this.selectionCallbacks) {
         this.selectionCallbacks = {};
       }
-      if (this.selectionCallbacks[selectionKind]) {
-        this.selectionCallbacks[selectionKind].push(callback);
-      }
-      this.selectionCallbacks[selectionKind] = [callback];
+      (this.selectionCallbacks[selectionKind] ??= []).push(callback);
+    }
+  }
+
+  /** Call the handlers of one kind of selection with the points selected now. */
+  _runSelectionCallbacks(selectionKind) {
+    const callbacks = (this.selectionCallbacks && this.selectionCallbacks[selectionKind]) || [];
+    if (callbacks.length === 0) return;
+    const selectedIndices = Array.from(this.getSelectedIndices());
+    for (const callback of callbacks) {
+      callback(selectedIndices);
     }
   }
 
@@ -1087,9 +1339,14 @@ class DataMap {
     const hasSelectedIndices = selectedIndices.size !== 0;
     const hasSemiSelectedIndices = semiSelectedIndices.size !== 0;
     const hasLassoSelection = this.dataSelectionManager.hasSpecialSelection();
+    // There may be selections with no point in common, e.g. a search without
+    // results. That is not the same as having no selection.
+    const isEmptySelection = !hasSelectedIndices && this.dataSelectionManager.hasSelection();
 
     // Update selected array
-    if (hasLassoSelection) {
+    if (isEmptySelection) {
+      this.selected.fill(0.0);  // all points dimmed
+    } else if (hasLassoSelection) {
       if (hasSelectedIndices) {
         if (hasSemiSelectedIndices) {
           this.selected.fill(-1.0);
@@ -1125,7 +1382,7 @@ class DataMap {
     // otherwise occlude the selected points when zoomed out, and force the
     // points to be fully visible regardless of the crossfade zoom state.
     const overviewActive = !!this._densityOverviewConfig;
-    const suppressOverview = overviewActive && hasSelectedIndices;
+    const suppressOverview = overviewActive && (hasSelectedIndices || isEmptySelection);
     const overviewSuppressionChanged =
       overviewActive && this._densityOverviewSuppressed !== suppressOverview;
     if (overviewActive) {
@@ -1133,7 +1390,7 @@ class DataMap {
     }
 
     const pointOpacityOverride = suppressOverview
-      ? 1.0
+      ? (this._layerOpacityScale.dataPointLayer ?? 1)
       : this.pointLayer.props.opacity;
 
     const updatedPointLayer = this.pointLayer.clone({
@@ -1159,6 +1416,7 @@ class DataMap {
     // Hide or restore the density overview tile layers depending on whether
     // there is now an active selection to display.
     if (suppressOverview) {
+      this._densityLayerKey = null;  // draw the tiles again afterwards, even in the same view
       for (let i = 0; i < this._densityTileLayers.length; i++) {
         const oldLayer = this._densityTileLayers[i];
         const layerIdx = this.layers.indexOf(oldLayer);
@@ -1178,15 +1436,13 @@ class DataMap {
     // appropriate crossfade state for the current zoom level.
     if (overviewActive && overviewSuppressionChanged && !suppressOverview) {
       this._densityOverviewLastT = null;
-      const viewState = this.deckgl.viewManager
-        ? this.deckgl.viewManager.getViewState()
-        : this.deckgl.props.initialViewState;
-      this._updateDensityCrossfade(viewState);
+      this._updateDensityCrossfade(this._currentViewState());
     }
 
     // Update label visibility when search filter is active
     if (this.labelLayer) {
-      const filteringSearch = itemId === this.searchItemId && this.filterLabelsOnSearch && hasSelectedIndices;
+      const filteringSearch = this._searchFiltersLabels.get(itemId)
+        && (hasSelectedIndices || isEmptySelection);
       if (!this._allLabelData) {
         this._allLabelData = this.labelLayer.props.data;
       }
@@ -1205,37 +1461,49 @@ class DataMap {
       }
     }
 
-    // Update histogram, if any
-    if (this.histogramItem && itemId !== this.histogramItemId) {
-      if (hasSelectedIndices) {
-        this.histogramItem.drawChartWithSelection(selectedIndices);
+    // Update the histograms: each shows what is selected elsewhere.
+    for (const [histogramId, histogram] of this._histograms) {
+      if (itemId === histogramId) continue;
+      const others = this.dataSelectionManager.getSelectedIndicesExcept(histogramId);
+      const keepInteraction = this.dataSelectionManager.hasItem(histogramId);
+      if (others !== null) {
+        histogram.drawChartWithSelection(others, { keepInteraction });
       } else {
-        this.histogramItem.removeChartWithSelection(selectedIndices);
+        histogram.removeChartWithSelection({ keepInteraction });
       }
     }
+
+    this._emit(this._selectionListeners, 'selectionChange');
   }
 
-  addSelection(selectedIndices, selectionKind) {
-    this.dataSelectionManager.addOrUpdateSelectedIndicesOfItem(selectedIndices, selectionKind);
+  /**
+   * Set the points selected by one control.
+   * @param {Iterable<number>} selectedIndices
+   * @param {string} selectionKind  The key of the control's selection.
+   * @param {Object} options
+   * @param {string|null} options.mode  How to combine with the control's
+   *   previous selection; by default, the current selection mode.
+   */
+  addSelection(selectedIndices, selectionKind, { mode = null } = {}) {
+    this.dataSelectionManager.addOrUpdateSelectedIndicesOfItem(selectedIndices, selectionKind, mode);
     this.highlightPoints(selectionKind);
-
-    if (this.selectionCallbacks && this.selectionCallbacks[selectionKind]) {
-      const currentSelectedIndices = Array.from(this.dataSelectionManager.getSelectedIndices());
-      for (let callback of this.selectionCallbacks[selectionKind]) {
-        callback(currentSelectedIndices);
-      }
-    }
+    this._runSelectionCallbacks(selectionKind);
   }
 
   removeSelection(selectionKind) {
     this.dataSelectionManager.removeSelectedIndicesOfItem(selectionKind);
     this.highlightPoints(selectionKind);
+    this._runSelectionCallbacks(selectionKind);
+  }
 
-    if (this.selectionCallbacks && this.selectionCallbacks[selectionKind]) {
-      const currentSelectedIndices = Array.from(this.dataSelectionManager.getSelectedIndices());
-      for (let callback of this.selectionCallbacks[selectionKind]) {
-        callback(currentSelectedIndices);
-      }
+  /** Remove every selection, and tell every selection handler. */
+  clearSelections() {
+    const kinds = new Set(this.dataSelectionManager.getItems());
+    this.dataSelectionManager.clearAllSelections();
+    this.highlightPoints();
+    kinds.forEach(kind => this._runSelectionCallbacks(kind));
+    if (this.lassoSelector && kinds.has(this.lassoSelectionItemId)) {
+      this.lassoSelector.runSelectionCallbacks();
     }
   }
 
@@ -1247,26 +1515,36 @@ class DataMap {
     this.highlightPoints();
   }
 
-  searchText(searchTerm) {
-    const searchTermLower = searchTerm.toLowerCase();
-    const selectedIndices = this.searchArray.reduce((indices, d, i) => {
-      if (d.indexOf(searchTermLower) >= 0) {
-        indices.push(i);
-      }
-      return indices;
-    }, []);
+  /**
+   * Select the points whose text contains the search term.
+   * @param {string} searchTerm  With an empty term, the selection is removed.
+   * @param {Object} options
+   * @param {string} options.itemId  The key of the selection.
+   * @param {string} options.field  The metadata column to search.
+   * @param {boolean} options.filterLabels  Whether to hide the labels of
+   *   clusters without results.
+   */
+  searchText(searchTerm, {
+    itemId = this.searchItemId,
+    field = this.searchField,
+    filterLabels = itemId === this.searchItemId && this.filterLabelsOnSearch,
+  } = {}) {
+    if (!this.metaData) {
+      this._pendingSearches.set(itemId, () => this.searchText(searchTerm, { itemId, field, filterLabels }));
+      return;
+    }
+    this._searchFiltersLabels.set(itemId, filterLabels);
     if (searchTerm === "") {
-      this.dataSelectionManager.removeSelectedIndicesOfItem(this.searchItemId);
-    } else {
-      this.dataSelectionManager.addOrUpdateSelectedIndicesOfItem(selectedIndices, this.searchItemId);
+      this.removeSelection(itemId);
+      return;
     }
-    if (this.selectionCallbacks && this.selectionCallbacks[this.searchItemId]) {
-      const currentSelectedIndices = Array.from(this.dataSelectionManager.getSelectedIndices());
-      for (let callback of this.selectionCallbacks[this.searchItemId]) {
-        callback(currentSelectedIndices);
-      }
-    }
-    this.highlightPoints(this.searchItemId);
+    const searchTermLower = searchTerm.toLowerCase();
+    const selectedIndices = [];
+    this._getSearchArray(field).forEach((text, i) => {
+      if (text.includes(searchTermLower)) selectedIndices.push(i);
+    });
+    // Results replace those of the previous keystrokes in any selection mode.
+    this.addSelection(selectedIndices, itemId, { mode: 'replace' });
   }
 
   recolorPoints(colorData, fieldName) {
@@ -1308,6 +1586,7 @@ class DataMap {
     });
     this.pointLayer = updatedPointLayer;
     this._swapDensityOverviewImage(fieldName);
+    this._emit(this._pointColorsListeners, 'pointColorsChange');
   }
 
   resetPointColors() {
@@ -1337,22 +1616,17 @@ class DataMap {
     });
     this.pointLayer = updatedPointLayer;
     this._swapDensityOverviewImage("none");
+    this._emit(this._pointColorsListeners, 'pointColorsChange');
   }
 
   // Layer management methods for widgets
   setLayerVisibility(layerId, visible) {
-    // Density overview tiles are controlled as a group
-    if (layerId === 'densityOverviewLayer' && this._densityTileLayers && this._densityTileLayers.length > 0) {
-      for (let i = 0; i < this._densityTileLayers.length; i++) {
-        const oldLayer = this._densityTileLayers[i];
-        const idx = this.layers.indexOf(oldLayer);
-        if (idx !== -1) {
-          const updated = oldLayer.clone({ visible });
-          this.layers[idx] = updated;
-          this._densityTileLayers[i] = updated;
-        }
-      }
-      this.deckgl.setProps({ layers: [...this.layers] });
+    // Density overview tiles are controlled as a group; the flag also applies
+    // to tiles created later as the view changes.
+    if (layerId === 'densityOverviewLayer' && this._densityOverviewConfig) {
+      this._densityUserVisible = visible;
+      this._densityLayerKey = null;
+      this._densityRefresh();
       return;
     }
 
@@ -1388,18 +1662,15 @@ class DataMap {
   }
 
   setLayerOpacity(layerId, opacity) {
-    // Density overview tiles are controlled as a group
-    if (layerId === 'densityOverviewLayer' && this._densityTileLayers && this._densityTileLayers.length > 0) {
-      for (let i = 0; i < this._densityTileLayers.length; i++) {
-        const oldLayer = this._densityTileLayers[i];
-        const idx = this.layers.indexOf(oldLayer);
-        if (idx !== -1) {
-          const updated = oldLayer.clone({ opacity });
-          this.layers[idx] = updated;
-          this._densityTileLayers[i] = updated;
-        }
+    // With a density overview, the opacity of these depends on the zoom
+    if (this._densityOverviewConfig && ['densityOverviewLayer', 'dataPointLayer'].includes(layerId)) {
+      this._layerOpacityScale[layerId] = opacity;
+      if (this._densityOverviewSuppressed) {
+        this.highlightPoints();
+      } else {
+        this._densityOverviewLastT = null;
+        this._updateDensityCrossfade(this._currentViewState());
       }
-      this.deckgl.setProps({ layers: [...this.layers] });
       return;
     }
 
@@ -1435,8 +1706,8 @@ class DataMap {
   }
 
   getLayerVisibility(layerId) {
-    if (layerId === 'densityOverviewLayer' && this._densityTileLayers && this._densityTileLayers.length > 0) {
-      return this._densityTileLayers[0].props.visible !== false;
+    if (layerId === 'densityOverviewLayer' && this._densityOverviewConfig) {
+      return this._densityUserVisible !== false;
     }
     const layerMap = {
       'imageLayer': this.imageLayer,
@@ -1452,9 +1723,8 @@ class DataMap {
   }
 
   getLayerOpacity(layerId) {
-    if (layerId === 'densityOverviewLayer' && this._densityTileLayers && this._densityTileLayers.length > 0) {
-      const l = this._densityTileLayers[0];
-      return l.props.opacity !== undefined ? l.props.opacity : 1.0;
+    if (this._densityOverviewConfig && ['densityOverviewLayer', 'dataPointLayer'].includes(layerId)) {
+      return this._layerOpacityScale[layerId] ?? 1.0;
     }
     const layerMap = {
       'imageLayer': this.imageLayer,

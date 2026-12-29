@@ -147,5 +147,18 @@
   {% endif %}
 </div>
 
+{# Hide widgets with visible=False. A classic script, so it runs before they are painted. #}
+<script>
+  function setWidgetVisible(widgetId, visible) {
+    const container = document.getElementById(`${widgetId}-container`);
+    if (!container) return;
+    (container.closest('.collapsible-wrapper') || container)
+      .classList.toggle('widget-hidden', !visible);
+  }
+  {% for widget_id in hidden_widget_ids %}
+  setWidgetVisible({{ widget_id|tojson }}, false);
+  {% endfor %}
+</script>
+
 {# Custom HTML #}
 {% if custom_html %} {{ custom_html }} {%- endif -%}
