@@ -6,9 +6,13 @@ in the DataMapPlot interactive visualization system.
 """
 
 import json
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field, asdict
 from typing import List, Dict, Any, Optional, Union
 from pathlib import Path
+
+from datamapplot.fields import _json_default, _without_nan
 
 from datamapplot.widgets import (
     WidgetBase,
@@ -30,9 +34,57 @@ from datamapplot.widgets import (
 )
 
 
+WIDGET_CLASSES = {
+    "title": TitleWidget,
+    "search": SearchWidget,
+    "topic_tree": TopicTreeWidget,
+    "histogram": HistogramWidget,
+    "colormap_selector": ColormapSelectorWidget,
+    "legend": LegendWidget,
+    "logo": LogoWidget,
+    "selection_control": SelectionControlWidget,
+    "layer_toggle": LayerToggleWidget,
+    "minimap": MiniMapWidget,
+    "rest_search": RESTSearchWidget,
+    "annotation": AnnotationWidget,
+}
+
+# The default id of each type of widget, where it is not the type with dashes.
+_DEFAULT_IDS = {"histogram": "d3histogram"}
+_TYPES_BY_ID = {
+    _DEFAULT_IDS.get(widget_type, widget_type.replace("_", "-")): widget_type
+    for widget_type in WIDGET_CLASSES
+}
+
+
+def widget_type_of(key):
+    """The widget type a layout key refers to: a type, or its default id."""
+    return key if key in WIDGET_CLASSES else _TYPES_BY_ID.get(key, key)
+
+
+def _key_matches(key, widget):
+    """Whether a layout key is the id, or else the type, of a widget."""
+    if key in WIDGET_CLASSES:
+        return isinstance(widget, WIDGET_CLASSES[key])
+    return widget.widget_id == key
+
+
+# Defaults of the placement options of WidgetConfig.
+_PLACEMENT_DEFAULTS = {
+    "location": "top-left",
+    "order": 0,
+    "visible": True,
+    "collapsible": False,
+    "resizable": None,
+}
+
+
 @dataclass
 class WidgetConfig:
     """Configuration for widget placement and behavior.
+
+    Options that are not given do not override anything: applied to a widget
+    (or on top of a preset), it keeps its own.
 
     Attributes
     ----------
@@ -65,10 +117,10 @@ class WidgetConfig:
     """
 
     widget_id: str
-    location: str = "top-left"
-    order: int = 0
-    visible: bool = True
-    collapsible: bool = False
+    location: Optional[str] = None
+    order: Optional[int] = None
+    visible: Optional[bool] = None
+    collapsible: Optional[bool] = None
     resizable: Optional[bool] = None
     _positional_only: bool = field(
         default=False, repr=False
@@ -77,7 +129,20 @@ class WidgetConfig:
 
     def __post_init__(self):
         """Validate configuration after initialization."""
+        self._given = {
+            name for name in _PLACEMENT_DEFAULTS if getattr(self, name) is not None
+        }
+        for name in _PLACEMENT_DEFAULTS.keys() - self._given:
+            setattr(self, name, _PLACEMENT_DEFAULTS[name])
         self.location = normalize_location(self.location)
+
+    def placement(self) -> Dict[str, Any]:
+        """The placement options that were given, or changed since."""
+        return {
+            name: getattr(self, name)
+            for name, default in _PLACEMENT_DEFAULTS.items()
+            if name in self._given or getattr(self, name) != default
+        }
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
@@ -137,8 +202,7 @@ def load_widget_config_from_json(path: Union[str, Path]) -> Dict[str, WidgetConf
         if widget_id.startswith("_"):
             continue  # Skip metadata entries
         if isinstance(config, dict):
-            config["widget_id"] = widget_id
-            configs[widget_id] = WidgetConfig(**config)
+            configs[widget_id] = WidgetConfig(**{**config, "widget_id": widget_id})
         else:
             raise ValueError(
                 f"Invalid configuration for widget '{widget_id}': "
@@ -176,8 +240,7 @@ def validate_widget_layout(
         if isinstance(config, WidgetConfig):
             validated[widget_id] = config
         elif isinstance(config, dict):
-            config["widget_id"] = widget_id
-            validated[widget_id] = WidgetConfig(**config)
+            validated[widget_id] = WidgetConfig(**{**config, "widget_id": widget_id})
         else:
             raise ValueError(
                 f"Invalid configuration for widget '{widget_id}': "
@@ -192,7 +255,9 @@ def merge_widget_configs(
 ) -> Dict[str, WidgetConfig]:
     """Merge user widget configuration with default configuration.
 
-    User configuration takes precedence over default configuration.
+    Each option the user gives takes precedence over the default one; others
+    are kept. Keys may be widget types or ids, so "topic_tree" and "topic-tree"
+    are the same entry.
 
     Parameters
     ----------
@@ -212,13 +277,41 @@ def merge_widget_configs(
     if user is None:
         user = {}
 
-    # Start with default config
     merged = dict(default)
-
-    # Override with user config
-    merged.update(user)
+    for key, config in user.items():
+        default_key = next(
+            (k for k in merged if widget_type_of(k) == widget_type_of(key)), None
+        )
+        if default_key is None:
+            merged[key] = config
+            continue
+        base = merged.pop(default_key)
+        merged[key] = WidgetConfig(
+            widget_id=config.widget_id,
+            custom_params={**base.custom_params, **config.custom_params},
+            _positional_only=base._positional_only or config._positional_only,
+            **{**base.placement(), **config.placement()},
+        )
 
     return merged
+
+
+def resolve_widget_layout(default_widget_config=None, widget_layout=None):
+    """Combine a preset (a name, path or dict) and a user's layout.
+
+    Returns
+    -------
+    dict
+        Dictionary mapping widget types or ids to WidgetConfig objects
+    """
+    default = user = None
+    if isinstance(default_widget_config, (str, Path)):
+        default = load_widget_config_from_json(default_widget_config)
+    elif isinstance(default_widget_config, dict):
+        default = validate_widget_layout(default_widget_config)
+    if widget_layout is not None:
+        user = validate_widget_layout(widget_layout)
+    return merge_widget_configs(default, user)
 
 
 def create_widget_from_config(
@@ -251,49 +344,110 @@ def create_widget_from_config(
     ValueError
         If widget_type is not recognized
     """
-    widget_classes = {
-        "title": TitleWidget,
-        "search": SearchWidget,
-        "topic_tree": TopicTreeWidget,
-        "histogram": HistogramWidget,
-        "colormap_selector": ColormapSelectorWidget,
-        "legend": LegendWidget,
-        "logo": LogoWidget,
-        "selection_control": SelectionControlWidget,
-        "layer_toggle": LayerToggleWidget,
-        "minimap": MiniMapWidget,
-        "rest_search": RESTSearchWidget,
-        "annotation": AnnotationWidget,
-    }
-
-    if widget_type not in widget_classes:
+    if widget_type_of(widget_type) not in WIDGET_CLASSES:
         raise ValueError(
             f"Unknown widget type '{widget_type}'. "
-            f"Must be one of: {', '.join(widget_classes.keys())}"
+            f"Must be one of: {', '.join(WIDGET_CLASSES)}"
         )
 
-    widget_class = widget_classes[widget_type]
+    widget_class = WIDGET_CLASSES[widget_type_of(widget_type)]
 
     # Merge config with kwargs
     if config is not None:
         if isinstance(config, WidgetConfig):
-            config_dict = config.to_dict()
+            placement, custom_params = config.placement(), config.custom_params
         else:
-            config_dict = config
+            placement = {name: config.get(name) for name in _PLACEMENT_DEFAULTS}
+            custom_params = config.get("custom_params") or {}
 
-        # Extract widget placement parameters
-        kwargs.setdefault("location", config_dict.get("location"))
-        kwargs.setdefault("order", config_dict.get("order"))
-        kwargs.setdefault("visible", config_dict.get("visible"))
-        kwargs.setdefault("collapsible", config_dict.get("collapsible"))
-        if config_dict.get("resizable") is not None:
-            kwargs.setdefault("resizable", config_dict["resizable"])
-
-        # Merge custom params
-        if "custom_params" in config_dict:
-            kwargs.update(config_dict["custom_params"])
+        # Options that are not given are left to the widget's own defaults.
+        for name, value in placement.items():
+            if value is not None:
+                kwargs.setdefault(name, value)
+        kwargs.update(custom_params)
 
     return widget_class(**kwargs)
+
+
+def as_widget_list(widgets) -> List[WidgetBase]:
+    """The ``widgets`` argument as a list; it may be one widget, or an iterable.
+
+    Raises
+    ------
+    TypeError
+        If anything in it is not a widget.
+    """
+    if widgets is None:
+        return []
+    if isinstance(widgets, WidgetBase):
+        return [widgets]
+    widget_list = list(widgets) if isinstance(widgets, Iterable) else [widgets]
+    for widget in widget_list:
+        if not isinstance(widget, WidgetBase):
+            raise TypeError(
+                "widgets must be a widget or an iterable of widgets, "
+                f"but contains {widget!r}"
+            )
+    return widget_list
+
+
+def widgets_from_layout(layout, widgets) -> List[WidgetBase]:
+    """Create the widgets that a layout asks for and that do not exist yet."""
+    return [
+        create_widget_from_config(key, config)
+        for key, config in layout.items()
+        if not config._positional_only
+        and not any(_key_matches(key, widget) for widget in widgets)
+    ]
+
+
+def assign_widget_ids(widgets: List[WidgetBase]) -> None:
+    """Make the ids of the widgets, and of the elements inside them, unique.
+
+    The first widget of each kind keeps its ids, for custom CSS and JavaScript;
+    later ones get a suffix such as "-2".
+    """
+    counts = Counter()
+    used = set()
+    for widget in widgets:
+        # Panels of selection handlers share a class; their ids tell the kind.
+        kind = getattr(widget, "_base_widget_id", widget.widget_id)
+        if not isinstance(widget, SelectionWidget):
+            kind = type(widget)
+        else:
+            widget._base_widget_id = kind
+        counts[kind] += 1
+        widget.instance_suffix = f"-{counts[kind]}" if counts[kind] > 1 else ""
+
+        base, n = widget.widget_id, 1
+        while widget.widget_id in used:
+            n += 1
+            widget.widget_id = f"{base}-{n}"
+        used.add(widget.widget_id)
+
+
+def prepare_widgets(widgets, context) -> Dict[str, Any]:
+    """Prepare each widget, and collect the data they send to the page.
+
+    Parameters
+    ----------
+    widgets : list
+        List of widget instances
+    context : WidgetContext
+        The contents of the plot
+
+    Returns
+    -------
+    dict
+        The data returned by :meth:`WidgetBase.prepare`, by widget id
+    """
+    data = {}
+    for widget in widgets:
+        widget_data = widget.prepare(context)
+        if widget_data is not None:
+            text = json.dumps(_without_nan(widget_data), default=_json_default)
+            data[widget.widget_id] = json.loads(text)
+    return data
 
 
 def widgets_from_legacy_params(**kwargs) -> List[WidgetBase]:
@@ -429,7 +583,8 @@ def group_widgets_by_location(
         List of widget instances
 
     widget_layout : dict, optional
-        Optional layout configuration to override widget default locations
+        Optional layout configuration to override widget default locations.
+        Keys are widget ids or types ("histogram"); an id takes precedence.
 
     Returns
     -------
@@ -444,21 +599,20 @@ def group_widgets_by_location(
     grouped = {loc: [] for loc in VALID_LOCATIONS}
 
     for widget in widgets:
-        # Check if there's a layout override for this widget
-        if widget.widget_id in widget_layout:
-            config = widget_layout[widget.widget_id]
-            location = config.location
-            order = config.order
-            widget.location = location
-            widget.order = order
-            widget.collapsible = config.collapsible
-            if config.resizable is not None:
-                widget.resizable = config.resizable
-        else:
-            location = widget.location
-            order = widget.order
+        config = widget_layout.get(widget.widget_id)
+        if config is None or not _key_matches(widget.widget_id, widget):
+            config = next(
+                (c for key, c in widget_layout.items() if _key_matches(key, widget)),
+                None,
+            )
+        if config is not None:
+            for name, value in config.placement().items():
+                # Handlers show and hide their own panels.
+                if name == "visible" and isinstance(widget, SelectionWidget):
+                    continue
+                setattr(widget, name, value)
 
-        grouped[location].append(widget)
+        grouped[widget.location].append(widget)
 
     # Sort widgets within each location by order
     for location in grouped:
@@ -604,10 +758,10 @@ def legacy_widget_flags_from_widgets(widgets):
 
     histogram_ctx = {}
     topic_tree_kwds = {}
-    search_field = "hover_text"
+    search_field = next(
+        (w.search_field for w in widgets if isinstance(w, SearchWidget)), "hover_text"
+    )
     for w in widgets:
-        if isinstance(w, SearchWidget):
-            search_field = w.search_field
         if isinstance(w, HistogramWidget):
             histogram_ctx = {
                 "histogram_data": w.histogram_data,
@@ -633,7 +787,6 @@ def legacy_widget_flags_from_widgets(widgets):
                 "button_icon": w.button_icon,
                 "resizable": w.resizable,
             }
-            break
 
     return (
         enable_search,

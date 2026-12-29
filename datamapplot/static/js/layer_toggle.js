@@ -8,17 +8,22 @@ class LayerToggle {
 
         this.options = {
             layers: options.layers || [
-                { id: 'imageLayer', label: 'Background', visible: true, opacity: 1.0 },
-                { id: 'densityOverviewLayer', label: 'Density Overview', visible: true, opacity: 1.0 },
-                { id: 'edgeLayer', label: 'Edges', visible: true, opacity: 1.0 },
-                { id: 'dataPointLayer', label: 'Points', visible: true, opacity: 1.0 },
-                { id: 'labelLayer', label: 'Labels', visible: true, opacity: 1.0 },
-                { id: 'boundaryLayer', label: 'Cluster Boundaries', visible: true, opacity: 0.5 }
+                { id: 'imageLayer', label: 'Background' },
+                { id: 'densityOverviewLayer', label: 'Density Overview' },
+                { id: 'edgeLayer', label: 'Edges' },
+                { id: 'dataPointLayer', label: 'Points' },
+                { id: 'labelLayer', label: 'Labels' },
+                { id: 'boundaryLayer', label: 'Cluster Boundaries' }
             ],
             showOpacity: options.showOpacity !== undefined ? options.showOpacity : true,
         };
 
-        const layerIdsPresent = new Set(datamap.layers ? datamap.layers.map(layer => layer.id) : []);
+        this.idSuffix = options.idSuffix || '';
+
+        const layerIdsPresent = new Set((datamap.layers || []).map(
+            // The density overview has a layer for each of its tiles
+            layer => layer.id.startsWith('densityOverviewLayer') ? 'densityOverviewLayer' : layer.id
+        ));
         const currentLayers = this.options.layers.filter((layer) => layerIdsPresent.has(layer.id))
         this.options.layers.forEach(layer => {
             if (!layerIdsPresent.has(layer.id) && options.warnMissing !== false) {
@@ -26,6 +31,12 @@ class LayerToggle {
             }
         });
         this.options.layers = currentLayers;
+        // What is not specified stays as it is in the map
+        this.options.layers = this.options.layers.map(layer => ({
+            ...layer,
+            visible: layer.visible ?? datamap.getLayerVisibility(layer.id),
+            opacity: layer.opacity ?? datamap.getLayerOpacity(layer.id),
+        }));
         // Store layer states
         this.layerStates = new Map();
         this.options.layers.forEach(layer => {
@@ -64,12 +75,12 @@ class LayerToggle {
 
             const checkbox = document.createElement('input');
             checkbox.type = 'checkbox';
-            checkbox.id = `layer-${layer.id}-visible`;
+            checkbox.id = `layer-${layer.id}-visible${this.idSuffix}`;
             checkbox.className = 'layer-checkbox';
             checkbox.checked = layer.visible;
 
             const checkboxLabel = document.createElement('label');
-            checkboxLabel.htmlFor = `layer-${layer.id}-visible`;
+            checkboxLabel.htmlFor = `layer-${layer.id}-visible${this.idSuffix}`;
             checkboxLabel.className = 'layer-label';
             checkboxLabel.textContent = layer.label;
 
@@ -88,7 +99,7 @@ class LayerToggle {
 
                 const opacitySlider = document.createElement('input');
                 opacitySlider.type = 'range';
-                opacitySlider.id = `layer-${layer.id}-opacity`;
+                opacitySlider.id = `layer-${layer.id}-opacity${this.idSuffix}`;
                 opacitySlider.className = 'layer-opacity-slider';
                 opacitySlider.min = '0';
                 opacitySlider.max = '100';
@@ -97,7 +108,7 @@ class LayerToggle {
 
                 const opacityValue = document.createElement('span');
                 opacityValue.className = 'opacity-value';
-                opacityValue.id = `layer-${layer.id}-opacity-value`;
+                opacityValue.id = `layer-${layer.id}-opacity-value${this.idSuffix}`;
                 opacityValue.textContent = `${Math.round(layer.opacity * 100)}%`;
 
                 opacityControl.appendChild(opacityLabel);
@@ -115,7 +126,7 @@ class LayerToggle {
     attachEventListeners() {
         this.options.layers.forEach(layer => {
             // Visibility checkbox
-            const checkbox = document.getElementById(`layer-${layer.id}-visible`);
+            const checkbox = document.getElementById(`layer-${layer.id}-visible${this.idSuffix}`);
             if (checkbox) {
                 checkbox.addEventListener('change', (e) => {
                     this.setLayerVisibility(layer.id, e.target.checked);
@@ -124,8 +135,8 @@ class LayerToggle {
 
             // Opacity slider
             if (this.options.showOpacity) {
-                const slider = document.getElementById(`layer-${layer.id}-opacity`);
-                const valueDisplay = document.getElementById(`layer-${layer.id}-opacity-value`);
+                const slider = document.getElementById(`layer-${layer.id}-opacity${this.idSuffix}`);
+                const valueDisplay = document.getElementById(`layer-${layer.id}-opacity-value${this.idSuffix}`);
 
                 if (slider && valueDisplay) {
                     slider.addEventListener('input', (e) => {
@@ -142,10 +153,14 @@ class LayerToggle {
     }
 
     initializeLayers() {
-        // Apply initial layer states to the datamap
-        this.options.layers.forEach(layer => {
-            const state = this.layerStates.get(layer.id);
-            this.applyLayerState(layer.id, state.visible, state.opacity);
+        // Apply the states that differ from the current ones to the datamap
+        this.layerStates.forEach(({ visible, opacity }, layerId) => {
+            if (visible !== this.datamap.getLayerVisibility(layerId)) {
+                this.datamap.setLayerVisibility(layerId, visible);
+            }
+            if (opacity !== this.datamap.getLayerOpacity(layerId)) {
+                this.datamap.setLayerOpacity(layerId, opacity);
+            }
         });
     }
 
@@ -153,7 +168,7 @@ class LayerToggle {
         const state = this.layerStates.get(layerId);
         if (state) {
             state.visible = visible;
-            this.applyLayerState(layerId, visible, state.opacity);
+            this.datamap.setLayerVisibility(layerId, visible);
         }
     }
 
@@ -161,17 +176,6 @@ class LayerToggle {
         const state = this.layerStates.get(layerId);
         if (state) {
             state.opacity = opacity;
-            this.applyLayerState(layerId, state.visible, opacity);
-        }
-    }
-
-    applyLayerState(layerId, visible, opacity) {
-        // Use datamap's layer management methods
-        console.log(`Applying state for layer "${layerId}": visible=${visible}, opacity=${opacity}`);
-        if (this.datamap.setLayerVisibility) {
-            this.datamap.setLayerVisibility(layerId, visible);
-        }
-        if (this.datamap.setLayerOpacity) {
             this.datamap.setLayerOpacity(layerId, opacity);
         }
     }

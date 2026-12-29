@@ -1,8 +1,10 @@
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+import html
 import string
 import json
 
 from datamapplot.config import ConfigManager
+from datamapplot.fields import Field
 from datamapplot.widgets import normalize_location, SelectionWidget
 
 
@@ -140,6 +142,30 @@ _DEFAULT_TAG_COLORS = [
 ]
 
 
+def _js(value):
+    """Write a Python value as JavaScript, for use inside a script element."""
+    return json.dumps(value).replace("</", "<\\/")
+
+
+def _word_list(stop_words):
+    """The stop words to use: the given ones, or by default English ones."""
+    return sorted(ENGLISH_STOP_WORDS) if stop_words is None else list(stop_words)
+
+
+def _check_columns(columns, context):
+    """Raise an error if the metadata lacks one of the columns."""
+    for column in columns or []:
+        Field(column).resolve(context.metadata)
+
+
+def _add_handler(callback, other_triggers):
+    """JavaScript that calls a handler for lasso selections and other triggers."""
+    lines = [f"datamap.addSelectionHandler({callback});"]
+    for trigger in other_triggers or []:
+        lines.append(f"datamap.addSelectionHandler({callback}, {_js(trigger)});")
+    return "\n".join(lines) + "\n"
+
+
 class SelectionHandlerBase:
     """Base class for selection handlers. Selection handlers are used to define custom behavior
     when text items are selected on the plot. This can include displaying additional information
@@ -188,6 +214,17 @@ class SelectionHandlerBase:
         ``custom_html``/``custom_css``.
         """
         return list(self._widgets)
+
+    def prepare(self, context):
+        """Check the options against the contents of the plot.
+
+        Called once per plot, before the properties below are used.
+
+        Parameters
+        ----------
+        context : WidgetContext
+            The contents of the plot.
+        """
 
     @property
     def javascript(self):
@@ -262,70 +299,38 @@ class DisplaySample(SelectionHandlerBase):
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-
-        result = f"""
+        return f"""
 // DisplaySample handler
-const _dsContainer = document.getElementById("{container_id}");
+const container = document.getElementById("{container_id}");
+const display = document.getElementById("selection-display");
 
-const shuffle = ([...arr]) => {{
-  let m = arr.length;
-  while (m) {{
-    const i = Math.floor(Math.random() * m--);
-    [arr[m], arr[i]] = [arr[i], arr[m]];
-  }}
-  return arr;
-}};
-const sampleSize = ([...arr], n = 1) => shuffle(arr).slice(0, n);
-
-function _dsPopulateList(selectedPoints) {{
-    const n_samples = {self.n_samples};
-    if (selectedPoints.length > n_samples) {{
-        selectedPoints = sampleSize(selectedPoints, n_samples);
+function populateList(selectedPoints) {{
+    const list = document.createElement("ul");
+    for (const text of handlerTools.texts(handlerTools.sample(selectedPoints, {self.n_samples}))) {{
+        list.appendChild(document.createElement("li")).textContent = text;
     }}
-
-    const selectionDisplayDiv = document.getElementById('selection-display');
-    var listItems = document.createElement('ul');
-    while (selectionDisplayDiv.firstChild) {{
-        selectionDisplayDiv.removeChild(selectionDisplayDiv.firstChild);
-    }}
-    if (datamap.metaData) {{
-      selectedPoints.forEach((index) => {{
-          listItems.appendChild(document.createElement('li')).textContent = datamap.metaData.hover_text[index];
-      }});
-    }} else {{
-        listItems.appendChild(document.createElement('li')).textContent = "Meta data still loading ..."
-    }}
-    selectionDisplayDiv.appendChild(listItems);
+    display.replaceChildren(list);
 }}
 
-function samplerCallback(selectedPoints) {{
-    if (!_dsContainer) return;
-
-    if (selectedPoints.length == 0) {{
-        _dsContainer.hideWidget();
+const samplerCallback = handlerTools.withMetaData(selectedPoints => {{
+    if (selectedPoints.length === 0) {{
+        container.hideWidget();
         return;
     }}
+    populateList(selectedPoints);
+    container.showWidget();
+}});
 
-    _dsPopulateList(selectedPoints);
-    _dsContainer.showWidget();
-}}
-
-document.getElementById("display-sample-resample").onclick = function() {{
-    let selectedPoints = Array.from(datamap.getSelectedIndices());
-    _dsPopulateList(selectedPoints);
+document.getElementById("display-sample-resample").onclick = () => {{
+    populateList(datamap.getSelectedIndices());
 }};
 
-document.getElementById("display-sample-clear").onclick = function() {{
-    if (_dsContainer) _dsContainer.hideWidget();
+document.getElementById("display-sample-clear").onclick = () => {{
+    container.hideWidget();
     datamap.removeSelection(datamap.lassoSelectionItemId);
 }};
 
-await datamap.addSelectionHandler(samplerCallback);
-"""
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(samplerCallback, "{trigger}");\n"""
-        return result
+{_add_handler("samplerCallback", self.other_triggers)}"""
 
     @property
     def css(self):
@@ -414,7 +419,8 @@ class WordCloud(SelectionHandlerBase):
         font).
 
     stop_words : list, optional
-        A list of stop words to exclude from the word cloud. Default is the English stop words from scikit-learn.
+        A list of stop words to exclude from the word cloud. Default is the English stop words from scikit-learn;
+        with an empty list, no words are excluded.
 
     n_rotations : int, optional
         The number of rotations to use for the words in the word cloud. Default is 0. More rotations can make the
@@ -464,7 +470,7 @@ class WordCloud(SelectionHandlerBase):
         self.width = width
         self.height = height
         self.font_family = font_family
-        self.stop_words = stop_words or list(ENGLISH_STOP_WORDS)
+        self.stop_words = _word_list(stop_words)
         self.n_rotations = min(22, n_rotations)
         self.use_idf = str(use_idf).lower()
         if color_scale.endswith("_r"):
@@ -489,8 +495,10 @@ class WordCloud(SelectionHandlerBase):
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        result = f"""
-const _STOPWORDS = new Set({self.stop_words});
+        return f"""
+// WordCloud handler
+const stopWords = new Set({_js(self.stop_words)});
+const useIdf = {self.use_idf};
 const _ROTATIONS = [0, -90, 90, -45, 45, -30, 30, -60, 60, -15, 15, -75, 75, -7.5, 7.5, -22.5, 22.5, -52.5, 52.5, -37.5, 37.5, -67.5, 67.5];
 const wordCloudItem = document.getElementById("{container_id}");
 
@@ -500,70 +508,30 @@ const wordCloudSvg = d3.select("#{container_id}").append("svg")
     .append("g")
     .attr("transform", "translate(" + {self.width} / 2 + "," + {self.height} / 2 + ")");
 
-var wordCounter = null;
-if ({self.use_idf}) {{
-    while (!datamap.metaData) {{
-        await new Promise(resolve => setTimeout(resolve, 100));
+// How much each word tells: words that many points have in common tell less
+let inverseFrequency = null;
+function computeInverseFrequency() {{
+    const allTexts = handlerTools.texts(datamap.selected.keys());
+    const pointCounts = new Map();
+    for (const text of allTexts) {{
+        for (const word of handlerTools.countWords([text], stopWords).keys()) {{
+            pointCounts.set(word, (pointCounts.get(word) || 0) + 1);
+        }}
     }}
-    const globalIDF = new Map();
-    const globalDocFreq = new Map();
-    const globalTotalDocs = datamap.metaData.hover_text.length;
-
-    // Compute global IDF scores
-    datamap.metaData.hover_text.forEach(text => {{
-        const uniqueWords = new Set(
-            text.toLowerCase()
-                .split(/\\s+/)
-                .filter(word => !_STOPWORDS.has(word))
-        );
-        uniqueWords.forEach(word => {{
-            globalDocFreq.set(word, (globalDocFreq.get(word) || 0) + 1);
-        }});
+    pointCounts.forEach((count, word) => {{
+        pointCounts.set(word, Math.max(0, Math.log(allTexts.length / (0.5 + count))));
     }});
-    globalDocFreq.forEach((freq, word) => {{
-        globalIDF.set(word, Math.log(globalTotalDocs / (0.5 + freq)));
-    }});
+    return pointCounts;
+}}
 
-    wordCounter = function (textItems) {{
-        const tfIdfScores = new Map();
-        const words = textItems.join(' ')
-            .toLowerCase()
-            .split(/\\s+/)
-            .filter(word => !_STOPWORDS.has(word));
-        
-        // Calculate term frequencies
-        words.forEach(word => {{
-            tfIdfScores.set(word, (tfIdfScores.get(word) || 0) + 1);
-        }});
-        
-        // Convert raw counts to TF-IDF scores
-        const result = Array.from(tfIdfScores, ([word, tf]) => ({{
-            text: word,
-            size: Math.sqrt(tf) * (globalIDF.get(word) || 0)
-        }}))
-        .sort((a, b) => b.size - a.size)
-        .slice(0, {self.n_words}); 
-        
-        // Normalize scores to [0,1] range
-        const maxSize = Math.max(...result.map(x => x.size));
-        return result.map(({{text, size}}) => ({{
-            text,
-            size: size / maxSize
-        }}));
-    }}
-}} else {{
-    wordCounter = function (textItems) {{
-        const words = textItems.join(' ').toLowerCase().split(/\\s+/);
-        const wordCounts = new Map();
-        words.forEach(word => {{
-            wordCounts.set(word, (wordCounts.get(word) || 0) + 1);
-        }});
-        _STOPWORDS.forEach(stopword => wordCounts.delete(stopword));
-        const result = Array.from(wordCounts, ([word, frequency]) => ({{ text: word, size: Math.sqrt(frequency) }}))
-                            .sort((a, b) => b.size - a.size).slice(0, {self.n_words});
-        const maxSize = Math.max(...(result.map(x => x.size)));
-        return result.map(({{text, size}}) => ({{ text: text, size: (size / maxSize)}}));
-    }}
+// The words to show, and their sizes from 0 to 1
+function sizeWords(texts) {{
+    if (useIdf && inverseFrequency === null) inverseFrequency = computeInverseFrequency();
+    const words = Array.from(handlerTools.countWords(texts, stopWords), ([text, count]) => ({{
+        text,
+        size: Math.sqrt(count) * (useIdf ? inverseFrequency.get(text) || 0 : 1),
+    }})).filter(d => d.size > 0).sort((a, b) => b.size - a.size).slice(0, {self.n_words});
+    return words.map(({{ text, size }}) => ({{ text, size: size / words[0].size }}));
 }}
 
 function generateWordCloud(words) {{
@@ -617,38 +585,17 @@ function generateWordCloud(words) {{
   }}
 }}
 
-const shuffle = ([...arr]) => {{
-  let m = arr.length;
-  while (m) {{
-    const i = Math.floor(Math.random() * m--);
-    [arr[m], arr[i]] = [arr[i], arr[m]];
-  }}
-  return arr;
-}};
-const sampleSize = ([...arr], n = 1) => shuffle(arr).slice(0, n);
-
-function wordCloudCallback(selectedPoints) {{
-    if (selectedPoints.length > 0) {{
-        if (wordCloudItem) wordCloudItem.showWidget();
-    }} else {{
-        if (wordCloudItem) wordCloudItem.hideWidget();
+const wordCloudCallback = handlerTools.withMetaData(selectedPoints => {{
+    if (selectedPoints.length === 0) {{
+        wordCloudItem.hideWidget();
+        return;
     }}
-    let selectedText;
-    if (datamap.metaData) {{
-        selectedText = sampleSize(selectedPoints, 10000).map(i => datamap.metaData.hover_text[i]);
-    }} else {{
-        selectedText = ["Meta data still loading ..."];
-    }}
-    const wordCounts = wordCounter(selectedText);
-    generateWordCloud(wordCounts);
-}}
+    wordCloudItem.showWidget();
+    generateWordCloud(sizeWords(handlerTools.texts(handlerTools.sample(selectedPoints, 10000))));
+}});
+const debouncedWordCloudCallback = debounce(wordCloudCallback, 100);
 
-await datamap.addSelectionHandler(debounce(wordCloudCallback, 100));
-"""
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(debounce(wordCloudCallback, 100), "{trigger}");\n"""
-        return result
+{_add_handler("debouncedWordCloudCallback", self.other_triggers)}"""
 
     @property
     def html(self):
@@ -683,12 +630,12 @@ class CohereSummary(SelectionHandlerBase):
     Parameters
     ----------
     model : str, optional
-        The Cohere model to use for summarization. Default is "command-r". See the Cohere docs
+        The Cohere model to use for summarization. Default is "command-a-03-2025". See the Cohere docs
         for more information on available models.
 
     stop_words : list, optional
         A list of stop words to exclude from the keyword extraction. Default is the English stop
-        words from scikit-learn.
+        words from scikit-learn; with an empty list, no words are excluded.
 
     n_keywords : int, optional
         The number of keywords to extract from the text items. Default is 128.
@@ -710,7 +657,7 @@ class CohereSummary(SelectionHandlerBase):
     @cfg.complete(unconfigurable={"self", "width", "n_keywords", "n_samples"})
     def __init__(
         self,
-        model="command-r",
+        model="command-a-03-2025",
         stop_words=None,
         n_keywords=128,
         n_samples=64,
@@ -730,7 +677,7 @@ class CohereSummary(SelectionHandlerBase):
             **kwargs,
         )
         self.model = model
-        self.stop_words = stop_words or list(ENGLISH_STOP_WORDS)
+        self.stop_words = _word_list(stop_words)
         self.n_keywords = n_keywords
         self.n_samples = n_samples
         self.width = width
@@ -757,104 +704,65 @@ class CohereSummary(SelectionHandlerBase):
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        result = f"""
-// Stop word list
-const _STOPWORDS = new Set({self.stop_words});
+        return f"""
+// CohereSummary handler
+const stopWords = new Set({_js(self.stop_words)});
 const summaryContainer = document.getElementById("summary-container");
-const _csContainer = document.getElementById("{container_id}");
-if (_csContainer) _csContainer.style.display = "block"; // Always visible
+document.getElementById("{container_id}").style.display = "block"; // Always visible
+let currentRequest = null;
 
-// Cohere API call
-async function cohereChat(message, apiKey) {{
+async function cohereChat(message, apiKey, signal) {{
   const response = await fetch('https://api.cohere.ai/v1/chat', {{
     method: 'POST',
     headers: {{
       'Authorization': `Bearer ${{apiKey}}`,
       'Content-Type': 'application/json'
     }},
-    body: JSON.stringify({{
-      message: message,
-      model: "{self.model}"
-    }})
+    body: JSON.stringify({{ message, model: {_js(self.model)} }}),
+    signal,
   }});
-  if (!response.ok) {{
-    if (response.status === 401) {{
-        return {{ text: "Error! Unauthorized: Please check your API key." }};
-    }} else {{
-        return {{ text: `Error! status: ${{response.status}}` }};
-    }}
-  }}
-  return await response.json();
+  if (response.status === 401) throw new Error("Unauthorized: please check your API key.");
+  if (!response.ok) throw new Error(`HTTP ${{response.status}}`);
+  return (await response.json()).text;
 }}
 
-// Word counts for keywords
-function wordCounter(textItems) {{
-    const words = textItems.join(' ').toLowerCase().split(/\\s+/);
-    const wordCounts = new Map();
-    words.forEach(word => {{
-        wordCounts.set(word, (wordCounts.get(word) || 0) + 1);
-    }});
-    _STOPWORDS.forEach(stopword => wordCounts.delete(stopword));
-    const result = Array.from(wordCounts, ([word, frequency]) => ({{ text: word, size: Math.sqrt(frequency) }}))
-                        .sort((a, b) => b.size - a.size).slice(0, {self.n_keywords});
-    const maxSize = Math.max(...(result.map(x => x.size)));
-    return result.map(({{text, size}}) => ({{ text: text, size: (size / maxSize)}}));
-}}
-
-// Array shuffling for random sampling
-const shuffle = ([...arr]) => {{
-  let m = arr.length;
-  while (m) {{
-    const i = Math.floor(Math.random() * m--);
-    [arr[m], arr[i]] = [arr[i], arr[m]];
-  }}
-  return arr;
-}};
-const sampleSize = ([...arr], n = 1) => shuffle(arr).slice(0, n);
-
-// Create a summary using Cohere API
-function generateSummary(textItems) {{
-    const apiKey = document.getElementById("api-key").value;
-    if (apiKey === "") {{
-      summaryContainer.innerHTML = "No API Key provided ... cannot generate a summary!"
-    }} else {{
-        const keywords = wordCounter(textItems).map(d => d.text);
-        const sample_text = sampleSize(textItems, {self.n_samples});
-
-        // Build prompt from keywords and samples with some framing text
-        const prompt = `We have samples of items from a selection of items about a topic.
+function buildPrompt(texts) {{
+    const keywords = handlerTools.topWords(texts, stopWords, {self.n_keywords});
+    const samples = handlerTools.sample(texts, {self.n_samples});
+    return `We have samples of items from a selection of items about a topic.
 Keywords associated to the topic are: ${{keywords.join(", ")}}
 Samples text items associated to the topic are: 
-- ${{sample_text.join("\\n  - ")}}
+- ${{samples.join("\\n  - ")}}
 
 Please provide a concise summary of the selection of items. Be as specific as possible.
 The summary should be a few sentences long at most, and ideally just a single sentence.
 `;
-        cohereChat(prompt, apiKey).then(response => {{ summaryContainer.textContent = response.text }} );
-    }}
 }}
 
-function cohereSummaryCallback(selectedPoints) {{
-    if (selectedPoints.length > 0) {{
-        summaryContainer.style.display = "block";
-    }} else {{
-        summaryContainer.style.display = "none";
-    }}
-    let selectedText;
-    if (datamap.metaData) {{
-        selectedText = selectedPoints.map(i => datamap.metaData.hover_text[i]);
-    }} else {{
-        selectedText = ["Meta data still loading ..."];
-    }}
-    generateSummary(selectedText);
-}}
+const cohereSummaryCallback = handlerTools.withMetaData(async selectedPoints => {{
+    // The summary of an earlier selection is no longer of interest
+    if (currentRequest) currentRequest.abort();
+    currentRequest = null;
+    summaryContainer.style.display = selectedPoints.length > 0 ? "block" : "none";
+    summaryContainer.textContent = "";
+    if (selectedPoints.length === 0) return;
 
-await datamap.addSelectionHandler(cohereSummaryCallback);
-        """
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(cohereSummaryCallback, "{trigger}");\n"""
-        return result
+    const apiKey = document.getElementById("api-key").value;
+    if (apiKey === "") {{
+        summaryContainer.textContent = "No API Key provided ... cannot generate a summary!";
+        return;
+    }}
+    const request = currentRequest = new AbortController();
+    summaryContainer.textContent = "Generating summary…";
+    try {{
+        const text = await cohereChat(buildPrompt(handlerTools.texts(selectedPoints)), apiKey, request.signal);
+        if (currentRequest === request) summaryContainer.textContent = text;
+    }} catch (error) {{
+        if (currentRequest === request) summaryContainer.textContent = `Error: ${{error.message}}`;
+    }}
+}});
+
+{_add_handler("cohereSummaryCallback", self.other_triggers)}"""
 
     @property
     def html(self):
@@ -888,12 +796,12 @@ await datamap.addSelectionHandler(cohereSummaryCallback);
 
 
 _LLM_DEFAULT_MODELS = {
-    "anthropic": "claude-sonnet-4-20250514",
-    "openai": "gpt-4o-mini",
-    "gemini": "gemini-2.0-flash",
-    "cohere": "command-r",
+    "anthropic": "claude-sonnet-5-6",
+    "openai": "gpt-6-luna",
+    "gemini": "gemini-3.6-flash",
+    "cohere": "command-a-03-2025",
     "mistral": "mistral-small-latest",
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
 }
 
 _LLM_PROVIDER_LABELS = {
@@ -955,7 +863,7 @@ class LLMSummary(SelectionHandlerBase):
 
     models : dict, optional
         A mapping of provider key to model name, overriding the built-in defaults.
-        For example ``{"openai": "gpt-4o", "anthropic": "claude-sonnet-4-20250514"}``.
+        For example ``{"openai": "gpt-6-luna", "anthropic": "claude-opus-5-6"}``.
 
     api_key : str, optional
         An API key to pre-fill into the input field. **Security warning**: this key will be
@@ -968,7 +876,7 @@ class LLMSummary(SelectionHandlerBase):
 
     stop_words : list, optional
         A list of stop words to exclude from keyword extraction. Default is the English stop
-        words from scikit-learn.
+        words from scikit-learn; with an empty list, no words are excluded.
 
     n_keywords : int, optional
         The number of keywords to extract from the text items. Default is 128.
@@ -1030,13 +938,22 @@ class LLMSummary(SelectionHandlerBase):
                 f"{self.providers}"
             )
         self.default_provider = default_provider
+        for option, mapping in [("models", models), ("n_samples", n_samples)]:
+            unknown = set(mapping if isinstance(mapping, dict) else ()) - set(
+                _LLM_ALL_PROVIDERS
+            )
+            if unknown:
+                raise ValueError(
+                    f"Unknown LLM provider(s) in {option}: {sorted(unknown)}. "
+                    f"Supported providers are: {sorted(_LLM_ALL_PROVIDERS)}"
+                )
         resolved_models = dict(_LLM_DEFAULT_MODELS)
         if models:
             resolved_models.update(models)
         self.models = resolved_models
         self.api_key = api_key
         self.prompt_template = prompt_template or _LLM_DEFAULT_PROMPT
-        self.stop_words = stop_words or list(ENGLISH_STOP_WORDS)
+        self.stop_words = _word_list(stop_words)
         self.n_keywords = n_keywords
         if isinstance(n_samples, dict):
             resolved_n_samples = dict(_LLM_DEFAULT_N_SAMPLES)
@@ -1056,7 +973,7 @@ class LLMSummary(SelectionHandlerBase):
             selected = " selected" if p == self.default_provider else ""
             options_html += f'<option value="{p}"{selected}>{label}</option>'
 
-        api_key_attr = f' value="{self.api_key}"' if self.api_key else ""
+        api_key_attr = f' value="{html.escape(self.api_key)}"' if self.api_key else ""
 
         inner_html = (
             '<div id="llm-controls-row">'
@@ -1087,36 +1004,20 @@ class LLMSummary(SelectionHandlerBase):
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        # Build JS models object
-        models_js = ", ".join(f'"{p}": "{self.models[p]}"' for p in self.providers)
-        # Build JS n_samples object
-        n_samples_js = ", ".join(f'"{p}": {self.n_samples[p]}' for p in self.providers)
+        models = {p: self.models[p] for p in self.providers}
+        n_samples = {p: self.n_samples[p] for p in self.providers}
 
-        # Escape the prompt template for safe JS template literal embedding:
-        # 1. Escape backslashes and backticks for the template literal.
-        # 2. Neutralise any ${...} sequences in user input to prevent
-        #    arbitrary JS execution via template literal interpolation.
-        # 3. Then map the recognised placeholders {keywords}/{samples}
-        #    to their JS interpolation equivalents.
-        js_prompt = (
-            self.prompt_template.replace("\\", "\\\\")
-            .replace("`", "\\`")
-            .replace("${", "\\${")
-            .replace("{keywords}", "${keywords}")
-            .replace("{samples}", "${samples}")
-        )
-
-        result = f"""
+        return f"""
 // LLM Summary handler
-const _llmStopWords = new Set({self.stop_words});
+const stopWords = new Set({_js(self.stop_words)});
 const _llmSummaryContainer = document.getElementById("llm-summary-output");
 const _llmProviderSelect = document.getElementById("llm-provider");
 const _llmApiKeyInput = document.getElementById("llm-api-key");
-const _llmContainer = document.getElementById("{container_id}");
-if (_llmContainer) _llmContainer.style.display = "block"; // Always visible for API key entry
+document.getElementById("{container_id}").style.display = "block"; // Always visible for API key entry
 
-const _llmModels = {{{models_js}}};
-const _llmNSamples = {{{n_samples_js}}};
+const _llmModels = {_js(models)};
+const _llmNSamples = {_js(n_samples)};
+const _llmPromptTemplate = {_js(self.prompt_template)};
 
 // ---- Provider API configurations ----
 const _llmProviders = {{
@@ -1155,21 +1056,23 @@ const _llmProviders = {{
                 }},
                 body: JSON.stringify({{
                     model: model,
-                    max_tokens: 1024,
+                    // Includes the tokens of the model's thinking
+                    max_tokens: 8192,
                     messages: [{{role: "user", content: message}}]
                 }})
             }}
         }}),
-        parseResponse: (json) => json.content[0].text
+        parseResponse: (json) => json.content.filter(b => b.type === "text").map(b => b.text).join("")
     }},
     gemini: {{
         endpoint: "https://generativelanguage.googleapis.com/v1beta/models/",
         streaming: false,
         buildRequest: (message, model, apiKey) => ({{
-            url: `https://generativelanguage.googleapis.com/v1beta/models/${{model}}:generateContent?key=${{apiKey}}`,
+            url: `https://generativelanguage.googleapis.com/v1beta/models/${{model}}:generateContent`,
             options: {{
                 method: "POST",
                 headers: {{
+                    "x-goog-api-key": apiKey,
                     "Content-Type": "application/json"
                 }},
                 body: JSON.stringify({{
@@ -1177,7 +1080,7 @@ const _llmProviders = {{
                 }})
             }}
         }}),
-        parseResponse: (json) => json.candidates[0].content.parts[0].text
+        parseResponse: (json) => json.candidates[0].content.parts.map(part => part.text || "").join("")
     }},
     cohere: {{
         endpoint: "https://api.cohere.ai/v1/chat",
@@ -1241,14 +1144,14 @@ const _llmProviders = {{
 }};
 
 // ---- Streaming helper for OpenAI-compatible SSE APIs ----
-async function _llmStreamResponse(response, container) {{
+async function _llmStreamResponse(response, container, isCurrent) {{
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     container.textContent = "";
     while (true) {{
         const {{done, value}} = await reader.read();
-        if (done) break;
+        if (done || !isCurrent()) break;
         buffer += decoder.decode(value, {{stream: true}});
         const lines = buffer.split("\\n");
         buffer = lines.pop();
@@ -1271,105 +1174,64 @@ async function _llmStreamResponse(response, container) {{
 }}
 
 // ---- Unified LLM call ----
+let _llmRequest = null;
+function _llmCancel() {{
+    if (_llmRequest) _llmRequest.abort();
+    _llmRequest = null;
+    _llmSummaryContainer.textContent = "";
+}}
+
 async function _callLLM(provider, message) {{
+    const show = (text) => {{ _llmSummaryContainer.textContent = text; }};
     const apiKey = _llmApiKeyInput.value;
     if (!apiKey) {{
-        _llmSummaryContainer.innerHTML = "No API Key provided &mdash; cannot generate a summary!";
+        show("No API Key provided — cannot generate a summary!");
         return;
     }}
-    const model = _llmModels[provider];
+    const request = _llmRequest = new AbortController();
+    const isCurrent = () => _llmRequest === request;
     const config = _llmProviders[provider];
-    if (!config) {{
-        _llmSummaryContainer.innerHTML = `Unknown provider: ${{provider}}`;
-        return;
-    }}
-    const req = config.buildRequest(message, model, apiKey);
-    _llmSummaryContainer.innerHTML = "Generating summary&hellip;";
+    const {{ url, options }} = config.buildRequest(message, _llmModels[provider], apiKey);
+    show("Generating summary…");
     try {{
-        const response = await fetch(req.url, req.options);
-        if (!response.ok) {{
-            if (response.status === 401) {{
-                _llmSummaryContainer.innerHTML = "Error: Unauthorized &mdash; please check your API key.";
-            }} else {{
-                _llmSummaryContainer.innerHTML = `Error: HTTP ${{response.status}}`;
-            }}
-            return;
-        }}
+        const response = await fetch(url, {{ ...options, signal: request.signal }});
+        if (response.status === 401) throw new Error("Unauthorized — please check your API key.");
+        if (!response.ok) throw new Error(`HTTP ${{response.status}}`);
         if (config.streaming) {{
-            await _llmStreamResponse(response, _llmSummaryContainer);
+            await _llmStreamResponse(response, _llmSummaryContainer, isCurrent);
         }} else {{
-            const json = await response.json();
-            _llmSummaryContainer.textContent = config.parseResponse(json);
+            const text = config.parseResponse(await response.json());
+            if (isCurrent()) show(text);
         }}
-    }} catch (err) {{
-        _llmSummaryContainer.textContent = "Error: " + err.message;
+        if (isCurrent() && !_llmSummaryContainer.textContent) show("The model gave no answer.");
+    }} catch (error) {{
+        if (isCurrent()) show("Error: " + error.message);
     }}
 }}
 
-// ---- Keyword extraction ----
-function _llmWordCounter(textItems) {{
-    const words = textItems.join(' ').toLowerCase().split(/\\s+/);
-    const wordCounts = new Map();
-    words.forEach(word => {{
-        wordCounts.set(word, (wordCounts.get(word) || 0) + 1);
-    }});
-    _llmStopWords.forEach(stopword => wordCounts.delete(stopword));
-    const result = Array.from(wordCounts, ([word, frequency]) => ({{ text: word, size: Math.sqrt(frequency) }}))
-                        .sort((a, b) => b.size - a.size).slice(0, {self.n_keywords});
-    const maxSize = Math.max(...(result.map(x => x.size)));
-    return result.map(({{text, size}}) => ({{ text: text, size: (size / maxSize)}}));
-}}
-
-// ---- Sampling utilities ----
-const _llmShuffle = ([...arr]) => {{
-  let m = arr.length;
-  while (m) {{
-    const i = Math.floor(Math.random() * m--);
-    [arr[m], arr[i]] = [arr[i], arr[m]];
-  }}
-  return arr;
-}};
-const _llmSampleSize = ([...arr], n = 1) => _llmShuffle(arr).slice(0, n);
-
-// ---- Build prompt and call LLM ----
-function _llmGenerateSummary(textItems) {{
-    const provider = _llmProviderSelect.value;
-    const keywords = _llmWordCounter(textItems).map(d => d.text).join(", ");
-    const sampleText = _llmSampleSize(textItems, _llmNSamples[provider] || {self.n_samples.get('openai', 256)});
-    const samples = sampleText.join("\\n- ");
-    const prompt = `{js_prompt}`;
-    _callLLM(provider, prompt);
+// ---- Build the prompt ----
+function _llmBuildPrompt(provider, texts) {{
+    const values = {{
+        keywords: handlerTools.topWords(texts, stopWords, {self.n_keywords}).join(", "),
+        samples: handlerTools.sample(texts, _llmNSamples[provider]).join("\\n- "),
+    }};
+    return _llmPromptTemplate.replace(/{{(keywords|samples)}}/g, (_, name) => values[name]);
 }}
 
 // ---- Selection callback ----
-function _llmSummaryCallback(selectedPoints) {{
-    if (selectedPoints.length > 0) {{
-        _llmSummaryContainer.style.display = "block";
-    }} else {{
-        _llmSummaryContainer.style.display = "none";
-        _llmSummaryContainer.innerHTML = "";
-        return;
-    }}
-    let selectedText;
-    if (datamap.metaData) {{
-        selectedText = selectedPoints.map(i => datamap.metaData.hover_text[i]);
-    }} else {{
-        selectedText = ["Meta data still loading ..."];
-    }}
-    _llmGenerateSummary(selectedText);
-}}
-
-// ---- Clear summary on provider change ----
-_llmProviderSelect.addEventListener("change", () => {{
-    _llmSummaryContainer.innerHTML = "";
+const _llmSummaryCallback = handlerTools.withMetaData(selectedPoints => {{
+    // The summary of an earlier selection is no longer of interest
+    _llmCancel();
+    _llmSummaryContainer.style.display = selectedPoints.length > 0 ? "block" : "none";
+    if (selectedPoints.length === 0) return;
+    const provider = _llmProviderSelect.value;
+    _callLLM(provider, _llmBuildPrompt(provider, handlerTools.texts(selectedPoints)));
 }});
 
-await datamap.addSelectionHandler(_llmSummaryCallback);
-"""
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(_llmSummaryCallback, "{trigger}");\n"""
-        return result
+// ---- Clear summary on provider change ----
+_llmProviderSelect.addEventListener("change", _llmCancel);
+
+{_add_handler("_llmSummaryCallback", self.other_triggers)}"""
 
     @property
     def html(self):
@@ -1451,7 +1313,7 @@ class TagSelection(SelectionHandlerBase):
         **kwargs,
     ):
         super().__init__(location=location, order=order, **kwargs)
-        if tag_colors is None:
+        if not tag_colors:
             self.tag_colors = _DEFAULT_TAG_COLORS
         else:
             self.tag_colors = tag_colors
@@ -1484,154 +1346,101 @@ class TagSelection(SelectionHandlerBase):
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        result = f"""
-    const tagColors = [
-    {",".join(['"'+x+'"' for x in self.tag_colors])}
-    ];
+        return f"""
+    // TagSelection handler
+    const tagColors = {_js(list(self.tag_colors))};
+    const selectionId = "tag-selection{self._widgets[0].instance_suffix}";
 
+    // By name: the points of each tag, and its elements
     const tags = new Map();
-    const tagContainer = document.getElementById("{container_id}");
-    if (tagContainer) tagContainer.style.display = "block"; // Always visible
+    const selectedTags = new Set();
+    let canTag = false;
+
+    document.getElementById("{container_id}").style.display = "block"; // Always visible
     const tagButton = document.getElementById("new-tag-button");
     const tagInput = document.getElementById("tag-input");
     const tagList = document.getElementById("tag-list");
-    const saveTagsButton = document.getElementById("save-tags");
 
-    tagInput.addEventListener("keypress", (event) => {{
-        if (event.key === "Enter") {{
-            createNewTag(datamap.getSelectedIndices());
-        }}
+    tagButton.addEventListener("click", createNewTag);
+    tagInput.addEventListener("keydown", (event) => {{
+        if (event.key === "Enter") createNewTag();
+    }});
+    document.getElementById("save-tags").addEventListener("click", () => {{
+        const pointsByTag = Object.fromEntries(
+            Array.from(tags, ([name, tag]) => [name, Array.from(tag.points)])
+        );
+        handlerTools.download(JSON.stringify(pointsByTag, null, 2), "application/json", "tags.json");
     }});
 
-    const selectedTags = new Set();
-    saveTagsButton.onclick = saveTags;
-    let numTags = 0;
-    
-    function mapToObject(map) {{
-        const obj = {{}};
-        map.forEach((value, key) => {{
-            obj[key] = Array.from(value);
-        }});
-        return obj;
+    function toggleTagSelection(name) {{
+        if (!selectedTags.delete(name)) selectedTags.add(name);
+        updateTags();
+        selectTags();
     }}
 
-    function saveTags() {{
-        const tagsObject = mapToObject(tags);
-        const jsonString = JSON.stringify(tagsObject, null, 2);
-        const blob = new Blob([jsonString], {{ type: 'application/json' }});
-        const url = URL.createObjectURL(blob);
-
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'tags.json';  // Specify the filename
-        document.body.appendChild(a);
-        a.click();
-        URL.revokeObjectURL(url);
-        document.body.removeChild(a);
-    }}
-
-    function toggleTagSelection(tagName) {{
-        if (selectedTags.has(tagName)) {{
-            selectedTags.delete(tagName);
-        }} else {{
-            selectedTags.add(tagName);
+    function selectTags() {{
+        if (selectedTags.size === 0) {{
+            datamap.removeSelection(selectionId);
+            return;
         }}
-        if (selectedTags.size > 0) {{
-            tagList.childNodes.forEach(tag => {{
-                const tagName = tag.id.split("-")[1];
-                if (selectedTags.has(tagName)) {{
-                    tag.style.opacity = 1;
-                }} else {{
-                    tag.style.opacity = 0.25;
-                }}
-            }});
-        }} else {{
-            tagList.childNodes.forEach(tag => {{
-                tag.style.opacity = 1;
-            }});
-        }}
-        const selectedIndices = [];
-        selectedTags.forEach(tag => {{
-            tags.get(tag).forEach(index => {{
-                selectedIndices.push(index);
-            }});
-        }});
-        datamap.addSelection(selectedIndices, "tag-selection");
+        const points = new Set();
+        selectedTags.forEach(name => tags.get(name).points.forEach(i => points.add(i)));
+        datamap.addSelection(points, selectionId, {{ mode: "replace" }});
     }}
 
-    function addSelectionToTag(tagName, selectedPoints) {{
-        tags.set(tagName, tags.get(tagName).union(new Set(selectedPoints)));
-        const addToTagButton = document.getElementById(`add-to-${{tagName}}`);
-        addToTagButton.classList.remove("enabled");
-        addToTagButton.style.display = "none";
-        addToTagButton.disable = true;
-    }}
-    
-    function createNewTag(selectedPoints) {{
-        const tagName = tagInput.value;
-        if (tags.has(tagName)) {{
-            alert("Tag already exists! Try adding to the existing tag instead.");
-        }} else if (tagName === "") {{
+    function createNewTag() {{
+        const name = tagInput.value.trim();
+        if (!canTag) return;
+        if (name === "") {{
             alert("Tag name cannot be empty!");
+        }} else if (tags.has(name)) {{
+            alert("Tag already exists! Try adding to the existing tag instead.");
         }} else {{
-            addTag(tagName);
-            tags.set(tagName, new Set(selectedPoints));
+            addTag(name, datamap.getSelectedIndices());
             tagInput.value = "";
         }}
     }}
 
-    function addTag(tagName) {{
-        const tagItem = document.createElement('li');
-        tagItem.id = `tag-${{tagName}}`;
-        tagItem.innerHTML = `
+    function addTag(name, points) {{
+        const item = document.createElement("li");
+        item.innerHTML = `
 <div class="row">
-  <div class="tag-info">
-    <div 
-        id="tag-selector-${{tagName}}" 
-        class="box" 
-        style="background-color: ${{tagColors[numTags]}};" 
-    ></div>
-    ${{tagName}}
-  </div>
-  <button id="add-to-${{tagName}}" class="button tag-button add-to-tag-button" style="display: none;">Add to tag</button>
+  <div class="tag-info"><div class="box"></div><span></span></div>
+  <button class="button tag-button add-to-tag-button">Add to tag</button>
 </div>`;
-        numTags += 1;
-        tagList.appendChild(tagItem);
-        document.getElementById(`tag-selector-${{tagName}}`).addEventListener("click", () => toggleTagSelection(tagName));
+        item.querySelector("span").textContent = name;
+        const box = item.querySelector(".box");
+        box.style.backgroundColor = tagColors[tags.size % tagColors.length];
+        box.addEventListener("click", () => toggleTagSelection(name));
+        const addButton = item.querySelector("button");
+        addButton.addEventListener("click", () => {{
+            const tag = tags.get(name);
+            tag.points = tag.points.union(datamap.getSelectedIndices());
+            addButton.style.display = "none";
+            if (selectedTags.has(name)) selectTags();
+        }});
+        tagList.appendChild(item);
+        tags.set(name, {{ points: new Set(points), item, addButton }});
+        updateTags();
+    }}
+
+    function updateTags() {{
+        tagButton.classList.toggle("enabled", canTag);
+        tagButton.disabled = !canTag;
+        tagInput.disabled = !canTag;
+        tags.forEach(({{ item, addButton }}, name) => {{
+            item.style.opacity = selectedTags.size === 0 || selectedTags.has(name) ? 1 : 0.25;
+            addButton.classList.toggle("enabled", canTag);
+            addButton.style.display = canTag ? "block" : "none";
+        }});
     }}
 
     function taggerCallback(selectedPoints) {{
-        if (selectedPoints.length !== 0) {{
-            tagButton.classList.add("enabled");
-            tagButton.onclick = () => createNewTag(selectedPoints);
-            tagButton.disabled = false;
-            tagInput.disabled = false;
-            tags.forEach((points, tagName, map) => {{
-                    const addToTagButton = document.getElementById(`add-to-${{tagName}}`);
-                    addToTagButton.onclick = () => addSelectionToTag(tagName, selectedPoints);
-                    addToTagButton.classList.add("enabled");
-                    addToTagButton.style.display = "block";
-                    addToTagButton.disable = false;
-            }});
-        }} else {{
-            tagButton.classList.remove("enabled");
-            tagButton.disabled = true;
-            tagInput.disabled = true;
-            tags.forEach((points, tagName, map) => {{
-                    const addToTagButton = document.getElementById(`add-to-${{tagName}}`);
-                    addToTagButton.classList.remove("enabled");
-                    addToTagButton.style.display = "none";
-                    addToTagButton.disable = true;
-            }});  
-        }}
+        canTag = selectedPoints.length > 0;
+        updateTags();
     }}
 
-    await datamap.addSelectionHandler(taggerCallback);
-        """
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(taggerCallback, "{trigger}");\n"""
-        return result
+    {_add_handler("taggerCallback", self.other_triggers)}"""
 
     @property
     def html(self):
@@ -1718,7 +1527,7 @@ class DataTable(SelectionHandlerBase):
     ----------
     columns : list of str or None, optional
         The list of metadata columns to display. If None, all available columns will be shown.
-        Default is None.
+        Default is None. With ``show_index``, ``"index"`` is the index of the point.
 
     max_rows_per_page : int, optional
         The maximum number of rows to display per page. Default is 50.
@@ -1742,7 +1551,8 @@ class DataTable(SelectionHandlerBase):
         The export formats to offer. Can include "csv" and/or "json". Default is ["csv", "json"].
 
     width : int, optional
-        The width of the table container in pixels. Default is 700.
+        The width of the table container in pixels, when in a corner. In a drawer,
+        the table is as wide as the drawer. Default is 700.
 
     **kwargs
         Additional keyword arguments to pass to the SelectionHandlerBase constructor.
@@ -1768,28 +1578,37 @@ class DataTable(SelectionHandlerBase):
             order=order,
             dependencies=[
                 f"https://{cdn_url}/jquery@3.7.1/dist/jquery.min.js",
-                # DataTables JS loaded dynamically after jQuery - see javascript property
+                "https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js",
                 "https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css",
             ],
             **kwargs,
-        )
-        self.datatables_js_url = (
-            "https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"
         )
         self.columns = columns
         self.max_rows_per_page = max_rows_per_page
         self.show_index = show_index
         self.sortable = sortable
-        self.download_formats = download_formats or ["csv", "json"]
+        if download_formats is None:
+            download_formats = ["csv", "json"]
+        unknown = set(download_formats) - {"csv", "json"}
+        if unknown:
+            raise ValueError(
+                f"Unknown download format(s): {sorted(unknown)}. "
+                "Supported formats are: csv, json"
+            )
+        self.download_formats = download_formats
         self.width = width
         self.other_triggers = other_triggers
 
         # Build inner HTML with conditional download buttons
         controls_html = '<div class="table-controls">'
         if "csv" in self.download_formats:
-            controls_html += '<button class="table-button" onclick="downloadTableData(\'csv\')">Download CSV</button>'
+            controls_html += (
+                '<button class="table-button" data-format="csv">Download CSV</button>'
+            )
         if "json" in self.download_formats:
-            controls_html += '<button class="table-button" onclick="downloadTableData(\'json\')">Download JSON</button>'
+            controls_html += (
+                '<button class="table-button" data-format="json">Download JSON</button>'
+            )
         controls_html += "</div>"
 
         inner_html = (
@@ -1808,18 +1627,23 @@ class DataTable(SelectionHandlerBase):
             )
         ]
 
+    def prepare(self, context):
+        columns = self.columns or []
+        if self.show_index:
+            columns = [column for column in columns if column != "index"]
+        _check_columns(columns, context)
+
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        columns_js = "null" if self.columns is None else str(self.columns)
-        result = f"""
+        return f"""
 // DataTable selection handler using DataTables library
 const _dtContainer = document.getElementById("{container_id}");
-if (_dtContainer) _dtContainer.style.display = "block"; // Always visible
+_dtContainer.style.display = "block"; // Always visible
 
 // Table state
 let dataTable = null;
-let tableColumns = {columns_js};
+let tableContents = null;
 
 // Fit the table's scrolling rows to the container after the user resizes it
 const _dtContent = document.getElementById("{container_id}-content");
@@ -1849,142 +1673,31 @@ function fitTableToContainer() {{
 }}
 if (_dtContent) _dtContent.addEventListener('widgetresize', fitTableToContainer);
 
-// Helper: Convert array of objects to CSV
-function arrayToCSV(data, columns) {{
-    if (data.length === 0) return '';
-    
-    const headers = columns.join(',');
-    const rows = data.map(row => 
-        columns.map(col => {{
-            const value = row[col];
-            if (value === null || value === undefined) return '';
-            const stringValue = String(value);
-            if (stringValue.includes(',') || stringValue.includes('"') || stringValue.includes('\\n')) {{
-                return '"' + stringValue.replace(/"/g, '""') + '"';
-            }}
-            return stringValue;
-        }}).join(',')
-    );
-    return headers + '\\n' + rows.join('\\n');
-}}
-
-// Download table data
-function downloadTableData(format) {{
-    if (!dataTable) {{
-        alert('No data to download');
-        return;
-    }}
-    
-    const data = dataTable.rows().data().toArray();
-    if (data.length === 0) {{
-        alert('No data to download');
-        return;
-    }}
-    
-    let content, mimeType, filename;
-    
-    if (format === 'csv') {{
-        content = arrayToCSV(data, tableColumns);
-        mimeType = 'text/csv';
-        filename = 'selection_data.csv';
-    }} else if (format === 'json') {{
-        content = JSON.stringify(data, null, 2);
-        mimeType = 'application/json';
-        filename = 'selection_data.json';
-    }}
-    
-    const blob = new Blob([content], {{ type: mimeType }});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    URL.revokeObjectURL(url);
-    document.body.removeChild(a);
+for (const button of _dtContainer.querySelectorAll('[data-format]')) {{
+    button.addEventListener('click', () => {{
+        if (!tableContents) {{
+            alert('No data to download');
+            return;
+        }}
+        handlerTools.downloadTable(tableContents, button.dataset.format, 'selection_data');
+    }});
 }}
 
 // DataTable callback
-async function dataTableCallback(selectedPoints) {{
-    if (!datamap.metaData) {{
-        return;
-    }}
-    
-    // Wait for jQuery to be loaded
-    if (typeof jQuery === 'undefined' || typeof $ === 'undefined') {{
-        console.log('Waiting for jQuery to load...');
-        await new Promise(resolve => {{
-            const checkJQuery = setInterval(() => {{
-                if (typeof jQuery !== 'undefined' && typeof $ !== 'undefined') {{
-                    clearInterval(checkJQuery);
-                    resolve();
-                }}
-            }}, 100);
-        }});
-    }}
-    
-    // Dynamically load DataTables library after jQuery is ready
-    if (typeof $.fn.DataTable === 'undefined') {{
-        console.log('Loading DataTables library...');
-        
-        // Check if offline mode with cached script
-        if (typeof OFFLINE_MODE !== 'undefined' && OFFLINE_MODE && typeof window.offlineDataTablesScript !== 'undefined') {{
-            console.log('Using cached offline DataTables script');
-            loadBase64Script(window.offlineDataTablesScript);
-            // Wait a moment for script to execute
-            await new Promise(resolve => setTimeout(resolve, 100));
-        }} else {{
-            // Online mode - fetch from CDN
-            await new Promise((resolve, reject) => {{
-                const script = document.createElement('script');
-                script.src = '{self.datatables_js_url}';
-                script.onload = () => {{
-                    console.log('DataTables loaded successfully');
-                    resolve();
-                }};
-                script.onerror = () => {{
-                    console.error('Failed to load DataTables');
-                    reject(new Error('Failed to load DataTables'));
-                }};
-                document.head.appendChild(script);
-            }});
-        }}
-    }}
-    
-    // Destroy existing DataTable if it exists
+const dataTableCallback = handlerTools.withMetaData(selectedPoints => {{
     if (dataTable) {{
         dataTable.destroy();
         $('#selection-table').empty();
+        dataTable = null;
+        tableContents = null;
     }}
-    
-    if (selectedPoints.length === 0) {{
-        return;
-    }}
-    
-    // Determine columns if not specified
-    if (tableColumns === null) {{
-        tableColumns = Object.keys(datamap.metaData);
-        if ({str(self.show_index).lower()}) {{
-            tableColumns.unshift('index');
-        }}
-    }} else if ({str(self.show_index).lower()} && !tableColumns.includes('index')) {{
-        tableColumns = ['index', ...tableColumns];
-    }}
-    
-    // Build table data
-    const tableData = selectedPoints.map(index => {{
-        const row = {{}};
-        if ({str(self.show_index).lower()}) {{
-            row['index'] = index;
-        }}
-        tableColumns.forEach(col => {{
-            if (col !== 'index' && datamap.metaData[col]) {{
-                row[col] = datamap.metaData[col][index];
-            }}
-        }});
-        return row;
-    }});
-    
+    if (selectedPoints.length === 0) return;
+
+    tableContents = handlerTools.table(selectedPoints, {_js(self.columns)}, {_js(bool(self.show_index))});
+    const shorten = text => text.length > 100
+        ? `<span title="${{escapeHtml(text)}}">${{escapeHtml(text.substring(0, 97))}}...</span>`
+        : escapeHtml(text);
+
     // Calculate responsive scroll height based on location
     let scrollHeight = '60vh';
     if ("{self.location}".includes("bottom")) {{
@@ -1997,8 +1710,8 @@ async function dataTableCallback(selectedPoints) {{
     
     // Initialize DataTables
     dataTable = $('#selection-table').DataTable({{
-        data: tableData,
-        columns: tableColumns.map(col => ({{ data: col, title: col }})),
+        data: tableContents.rows,
+        columns: tableContents.columns.map(name => ({{ title: escapeHtml(name) }})),
         pageLength: {self.max_rows_per_page},
         lengthMenu: [[10, 25, 50, 100, -1], [10, 25, 50, 100, \"All\"]],
         ordering: {str(self.sortable).lower()},
@@ -2012,12 +1725,7 @@ async function dataTableCallback(selectedPoints) {{
         columnDefs: [
             {{
                 targets: '_all',
-                render: function(data, type, row) {{
-                    if (type === 'display' && data && String(data).length > 100) {{
-                        return '<span title=\"' + data + '\">' + String(data).substring(0, 97) + '...</span>';
-                    }}
-                    return data;
-                }}
+                render: (value, type) => type === 'display' ? shorten(String(value ?? '')) : value
             }}
         ]
     }});
@@ -2029,14 +1737,9 @@ async function dataTableCallback(selectedPoints) {{
         const drawerDirection = "{self.location}".replace("drawer-", "");
         window.drawerManager.openDrawer(drawerDirection);
     }}
-}}
+}});
 
-await datamap.addSelectionHandler(dataTableCallback);
-"""
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(dataTableCallback, "{trigger}");\n"""
-        return result
+{_add_handler("dataTableCallback", self.other_triggers)}"""
 
     @property
     def css(self):
@@ -2118,8 +1821,9 @@ await datamap.addSelectionHandler(dataTableCallback);
 
 /* Stack containers */
 .stack #{container_id} {{
+    width: {self.width}px;
     min-width: 350px;
-    max-width: min(800px, 95vw);
+    max-width: 95vw;
 }}
 """
 
@@ -2181,6 +1885,11 @@ class ExportSelection(SelectionHandlerBase):
             order=order,
             **kwargs,
         )
+        if export_format not in ("json", "csv", "tsv"):
+            raise ValueError(
+                f"Invalid export_format {export_format!r}. "
+                "Must be one of: json, csv, tsv"
+            )
         self.export_format = export_format
         self.include_metadata = include_metadata
         self.include_indices = include_indices
@@ -2220,140 +1929,38 @@ class ExportSelection(SelectionHandlerBase):
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        format_expr = (
-            'document.getElementById("export-format").value'
-            if self.show_format_selector
-            else f'"{self.export_format}"'
-        )
-        if self.show_format_selector:
-            set_default_format = f"""
-const _esFormatSelect = document.getElementById("export-format");
-if (_esFormatSelect) _esFormatSelect.value = "{self.export_format}";
-"""
-        else:
-            set_default_format = ""
-
-        result = f"""
+        columns = "null" if self.include_metadata else '["hover_text"]'
+        return f"""
 // ExportSelection handler
-const _esContainer = document.getElementById("{container_id}");
-if (_esContainer) _esContainer.style.display = "block"; // Always visible
-{set_default_format}
+document.getElementById("{container_id}").style.display = "block"; // Always visible
+const formatSelect = document.getElementById("export-format");
+if (formatSelect) formatSelect.value = {_js(self.export_format)};
 const exportButton = document.getElementById("export-button");
 const exportInfo = document.getElementById("export-info");
-
 let currentSelection = [];
 
-// Helper: Convert to CSV/TSV
-function arrayToDelimitedText(data, delimiter) {{
-    if (data.length === 0) return '';
-
-    const keys = Object.keys(data[0]);
-    const header = keys.join(delimiter);
-    const rows = data.map(row =>
-        keys.map(key => {{
-            const value = row[key];
-            if (value === null || value === undefined) return '';
-            const stringValue = String(value);
-            if (stringValue.includes(delimiter) || stringValue.includes('"') || stringValue.includes('\\n')) {{
-                return '"' + stringValue.replace(/"/g, '""') + '"';
-            }}
-            return stringValue;
-        }}).join(delimiter)
-    );
-    return header + '\\n' + rows.join('\\n');
-}}
-
-// Export function
-function exportSelectionData() {{
-    if (currentSelection.length === 0) {{
-        alert('No data to export');
-        return;
-    }}
-
+exportButton.onclick = () => {{
     if (!datamap.metaData) {{
         alert('Metadata not loaded yet');
         return;
     }}
+    const columns = ({columns})?.filter(name => name in datamap.metaData) ?? null;
+    handlerTools.downloadTable(
+        handlerTools.table(currentSelection, columns, {_js(bool(self.include_indices))}),
+        formatSelect ? formatSelect.value : {_js(self.export_format)},
+        {_js(str(self.filename_prefix))} + `_${{currentSelection.length}}_items`
+    );
+}};
 
-    const format = {format_expr};
-
-    // Build export data
-    const exportData = currentSelection.map(index => {{
-        const row = {{}};
-        """
-
-        if self.include_indices:
-            result += """
-        row['index'] = index;
-        """
-
-        if self.include_metadata:
-            result += """
-        // Include all metadata columns
-        Object.keys(datamap.metaData).forEach(col => {
-            row[col] = datamap.metaData[col][index];
-        });
-        """
-        else:
-            result += """
-        // Only include hover_text if available
-        if (datamap.metaData.hover_text) {
-            row['hover_text'] = datamap.metaData.hover_text[index];
-        }
-        """
-
-        result += f"""
-        return row;
-    }});
-
-    let content, mimeType, extension;
-
-    if (format === 'json') {{
-        content = JSON.stringify(exportData, null, 2);
-        mimeType = 'application/json';
-        extension = 'json';
-    }} else if (format === 'csv') {{
-        content = arrayToDelimitedText(exportData, ',');
-        mimeType = 'text/csv';
-        extension = 'csv';
-    }} else if (format === 'tsv') {{
-        content = arrayToDelimitedText(exportData, '\\t');
-        mimeType = 'text/tab-separated-values';
-        extension = 'tsv';
-    }}
-
-    const blob = new Blob([content], {{ type: mimeType }});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = '{self.filename_prefix}_' + currentSelection.length + '_items.' + extension;
-    document.body.appendChild(a);
-    a.click();
-    URL.revokeObjectURL(url);
-    document.body.removeChild(a);
-}}
-
-exportButton.onclick = exportSelectionData;
-
-// Export callback
 function exportCallback(selectedPoints) {{
     currentSelection = selectedPoints;
-
-    if (selectedPoints.length === 0) {{
-        exportButton.disabled = true;
-        exportInfo.textContent = 'No selection';
-    }} else {{
-        exportButton.disabled = false;
-        exportInfo.textContent = `${{selectedPoints.length}} points selected`;
-    }}
+    exportButton.disabled = selectedPoints.length === 0;
+    exportInfo.textContent = selectedPoints.length === 0
+        ? 'No selection'
+        : `${{selectedPoints.length}} points selected`;
 }}
 
-await datamap.addSelectionHandler(exportCallback);
-"""
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(exportCallback, "{trigger}");\n"""
-        return result
+{_add_handler("exportCallback", self.other_triggers)}"""
 
     @property
     def css(self):
@@ -2475,237 +2082,118 @@ class Statistics(SelectionHandlerBase):
             )
         ]
 
+    def prepare(self, context):
+        _check_columns(self.numeric_columns, context)
+        _check_columns(self.categorical_columns, context)
+
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        numeric_cols_js = (
-            "null" if self.numeric_columns is None else str(self.numeric_columns)
-        )
-        categorical_cols_js = (
-            "null"
-            if self.categorical_columns is None
-            else str(self.categorical_columns)
-        )
-
-        result = f"""
+        return f"""
 // Statistics handler
-const _statsContainer = document.getElementById("{container_id}");
-if (_statsContainer) _statsContainer.style.display = "block"; // Always visible
+document.getElementById("{container_id}").style.display = "block"; // Always visible
 const statsContent = document.getElementById("stats-content");
+const showTextStats = {_js(bool(self.show_text_stats))};
+const categoricalColumns = {_js(self.categorical_columns or [])};
+let numericColumns = {_js(self.numeric_columns)};
 
-let globalStats = {{}};
-let numericColumns = {numeric_cols_js};
-let categoricalColumns = {categorical_cols_js};
-
-// Helper: Compute basic statistics
 function computeStats(values) {{
-    if (values.length === 0) return null;
-
-    const numericValues = values.map(Number).filter(v => !isNaN(v));
-    if (numericValues.length === 0) return null;
-
-    const sorted = numericValues.slice().sort((a, b) => a - b);
-    const sum = sorted.reduce((a, b) => a + b, 0);
-    const mean = sum / sorted.length;
-
-    const variance = sorted.reduce((acc, val) => acc + Math.pow(val - mean, 2), 0) / sorted.length;
-    const std = Math.sqrt(variance);
-
-    const median = sorted.length % 2 === 0
-        ? (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2
-        : sorted[Math.floor(sorted.length / 2)];
-
+    const sorted = handlerTools.numbers(values).sort((a, b) => a - b);
+    if (sorted.length === 0) return null;
+    const mean = sorted.reduce((a, b) => a + b, 0) / sorted.length;
+    const variance = sorted.reduce((total, v) => total + (v - mean) ** 2, 0) / sorted.length;
+    const middle = Math.floor(sorted.length / 2);
     return {{
-        count: sorted.length,
-        mean: mean,
-        std: std,
+        mean,
+        std: Math.sqrt(variance),
         min: sorted[0],
         max: sorted[sorted.length - 1],
-        median: median
+        median: sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle],
     }};
 }}
 
-// Helper: Compute text statistics
 function computeTextStats(texts) {{
-    const wordCounts = texts.map(text => text.split(/\\s+/).filter(w => w.length > 0).length);
-    const totalWords = wordCounts.reduce((a, b) => a + b, 0);
-    const avgWords = totalWords / texts.length;
+    const counts = handlerTools.countWords(texts);
+    const totalWords = [...counts.values()].reduce((a, b) => a + b, 0);
+    return {{ avgWords: totalWords / texts.length, totalWords, uniqueWords: counts.size }};
+}}
 
-    const allWords = new Set();
-    texts.forEach(text => {{
-        text.toLowerCase().split(/\\s+/).forEach(word => {{
-            if (word.length > 0) allWords.add(word);
-        }});
+// The statistics of all points, computed once
+let globalStats = null;
+function computeGlobalStats() {{
+    const {{ metaData }} = datamap;
+    numericColumns ??= Object.keys(metaData).filter(
+        col => col !== 'hover_text' && handlerTools.isNumeric(metaData[col])
+    );
+    return {{
+        columns: new Map(numericColumns.map(col => [col, computeStats(metaData[col])])),
+        text: showTextStats && metaData.hover_text
+            ? computeTextStats(handlerTools.texts(metaData.hover_text.keys()))
+            : null,
+    }};
+}}
+
+const section = (title, items) => `
+    <div class="stats-section">
+        <div class="stats-section-title">${{escapeHtml(title)}}</div>
+        ${{items.map(item => `<div class="stats-item">${{item}}</div>`).join('')}}
+    </div>`;
+const compared = (label, value, global) => `${{label}}: <strong>${{value}}</strong> (global: ${{global}})`;
+
+function renderStats(selectedPoints) {{
+    const {{ metaData }} = datamap;
+    const totalPoints = datamap.selected.length;
+    const percentage = count => ((count / selectedPoints.length) * 100).toFixed(1);
+    let html = section('Selection Size', [
+        `<strong>${{selectedPoints.length}}</strong> of ${{totalPoints}} points `
+        + `(${{((selectedPoints.length / totalPoints) * 100).toFixed(1)}}%)`
+    ]);
+
+    if (globalStats.text) {{
+        const stats = computeTextStats(handlerTools.texts(selectedPoints));
+        const all = globalStats.text;
+        html += section('Text Statistics', [
+            compared('Avg words per item', stats.avgWords.toFixed(1), all.avgWords.toFixed(1)),
+            compared('Total words', stats.totalWords, all.totalWords),
+            compared('Unique words', stats.uniqueWords, all.uniqueWords),
+        ]);
+    }}
+
+    globalStats.columns.forEach((all, col) => {{
+        const stats = computeStats(selectedPoints.map(i => metaData[col][i]));
+        html += section(col, stats === null ? ['No values'] : [
+            ...[['Mean', 'mean'], ['Median', 'median'], ['Std', 'std']].map(
+                ([label, key]) => compared(label, stats[key].toFixed(2), all[key].toFixed(2))
+            ),
+            `Range: <strong>${{stats.min.toFixed(2)}}</strong> to <strong>${{stats.max.toFixed(2)}}</strong>`,
+        ]);
     }});
 
-    return {{
-        avgWords: avgWords,
-        totalWords: totalWords,
-        uniqueWords: allWords.size
-    }};
-}}
-
-// Initialize global statistics
-function initGlobalStats() {{
-    if (!datamap.metaData) return;
-
-    // Auto-detect numeric columns if not specified
-    if (numericColumns === null) {{
-        numericColumns = [];
-        Object.keys(datamap.metaData).forEach(col => {{
-            if (col === 'hover_text') return;
-            const sample = datamap.metaData[col].slice(0, 100);
-            const numericCount = sample.filter(v => !isNaN(Number(v))).length;
-            if (numericCount / sample.length > 0.8) {{
-                numericColumns.push(col);
-            }}
+    categoricalColumns.forEach(col => {{
+        const counts = new Map();
+        selectedPoints.forEach(i => {{
+            const value = metaData[col][i] ?? '(missing)';
+            counts.set(value, (counts.get(value) || 0) + 1);
         }});
-    }}
-
-    // Compute global stats for numeric columns
-    if (numericColumns && numericColumns.length > 0) {{
-        numericColumns.forEach(col => {{
-            if (datamap.metaData[col]) {{
-                globalStats[col] = computeStats(datamap.metaData[col]);
-            }}
-        }});
-    }}
-
-    // Compute global text stats
-    if ({str(self.show_text_stats).lower()} && datamap.metaData.hover_text) {{
-        globalStats['text'] = computeTextStats(datamap.metaData.hover_text);
-    }}
-}}
-
-// Render statistics
-function renderStats(selectedPoints) {{
-    if (selectedPoints.length === 0) {{
-        statsContent.innerHTML = '<div class="stats-item">No selection</div>';
-        return;
-    }}
-
-    let html = '';
-
-    // Basic counts
-    const totalPoints = datamap.metaData.hover_text ? datamap.metaData.hover_text.length : 0;
-    const percentage = totalPoints > 0 ? ((selectedPoints.length / totalPoints) * 100).toFixed(1) : 0;
-    html += `
-        <div class="stats-section">
-            <div class="stats-section-title">Selection Size</div>
-            <div class="stats-item"><strong>${{selectedPoints.length}}</strong> of ${{totalPoints}} points (${{percentage}}%)</div>
-        </div>
-    `;
-
-    // Text statistics
-    if ({str(self.show_text_stats).lower()} && datamap.metaData.hover_text) {{
-        const selectedTexts = selectedPoints.map(i => datamap.metaData.hover_text[i]);
-        const selectionTextStats = computeTextStats(selectedTexts);
-
-        html += `
-            <div class="stats-section">
-                <div class="stats-section-title">Text Statistics</div>
-                <div class="stats-item">Avg words per item: <strong>${{selectionTextStats.avgWords.toFixed(1)}}</strong>`;
-        if (globalStats.text) {{
-            html += ` (global: ${{globalStats.text.avgWords.toFixed(1)}})`;
-        }}
-        html += `</div>
-                <div class="stats-item">Total words: <strong>${{selectionTextStats.totalWords}}</strong>`;
-        if (globalStats.text) {{
-            html += ` (global: ${{globalStats.text.totalWords}})`;
-        }}
-        html += `</div>
-                <div class="stats-item">Unique words: <strong>${{selectionTextStats.uniqueWords}}</strong>`;
-        if (globalStats.text) {{
-            html += ` (global: ${{globalStats.text.uniqueWords}})`;
-        }}
-        html += `</div>
-            </div>
-        `;
-    }}
-
-    // Numeric column statistics
-    if (numericColumns && numericColumns.length > 0) {{
-        numericColumns.forEach(col => {{
-            if (!datamap.metaData[col]) return;
-
-            const selectedValues = selectedPoints.map(i => datamap.metaData[col][i]);
-            const selectionStats = computeStats(selectedValues);
-
-            if (selectionStats) {{
-                html += `
-                    <div class="stats-section">
-                        <div class="stats-section-title">${{col}}</div>
-                        <div class="stats-item">Mean: <strong>${{selectionStats.mean.toFixed(2)}}</strong>`;
-                if (globalStats[col]) {{
-                    html += ` (global: ${{globalStats[col].mean.toFixed(2)}})`;
-                }}
-                html += `</div>
-                        <div class="stats-item">Median: <strong>${{selectionStats.median.toFixed(2)}}</strong>`;
-                if (globalStats[col]) {{
-                    html += ` (global: ${{globalStats[col].median.toFixed(2)}})`;
-                }}
-                html += `</div>
-                        <div class="stats-item">Std: <strong>${{selectionStats.std.toFixed(2)}}</strong>`;
-                if (globalStats[col]) {{
-                    html += ` (global: ${{globalStats[col].std.toFixed(2)}})`;
-                }}
-                html += `</div>
-                        <div class="stats-item">Range: <strong>${{selectionStats.min.toFixed(2)}}</strong> to <strong>${{selectionStats.max.toFixed(2)}}</strong></div>
-                    </div>
-                `;
-            }}
-        }});
-    }}
-
-    // Categorical distributions
-    if (categoricalColumns && categoricalColumns.length > 0) {{
-        categoricalColumns.forEach(col => {{
-            if (!datamap.metaData[col]) return;
-
-            const selectedValues = selectedPoints.map(i => datamap.metaData[col][i]);
-            const counts = {{}};
-            selectedValues.forEach(val => {{
-                counts[val] = (counts[val] || 0) + 1;
-            }});
-
-            const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 5);
-
-            html += `
-                <div class="stats-section">
-                    <div class="stats-section-title">${{col}} (top 5)</div>
-            `;
-            sorted.forEach(([val, count]) => {{
-                const pct = ((count / selectedPoints.length) * 100).toFixed(1);
-                html += `<div class="stats-item">${{val}}: <strong>${{count}}</strong> (${{pct}}%)</div>`;
-            }});
-            html += `</div>`;
-        }});
-    }}
+        const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5);
+        html += section(`${{col}} (top 5)`, top.map(
+            ([value, count]) => `${{escapeHtml(value)}}: <strong>${{count}}</strong> (${{percentage(count)}}%)`
+        ));
+    }});
 
     statsContent.innerHTML = html;
 }}
 
-// Statistics callback
-function statsCallback(selectedPoints) {{
-    if (!datamap.metaData) {{
-        statsContent.innerHTML = '<div class="stats-item">Loading metadata...</div>';
+const statsCallback = handlerTools.withMetaData(selectedPoints => {{
+    if (selectedPoints.length === 0) {{
+        statsContent.innerHTML = '<div class="stats-item">No selection</div>';
         return;
     }}
-
-    // Initialize global stats on first call
-    if (Object.keys(globalStats).length === 0) {{
-        initGlobalStats();
-    }}
-
+    globalStats ??= computeGlobalStats();
     renderStats(selectedPoints);
-}}
+}});
 
-await datamap.addSelectionHandler(statsCallback);
-"""
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(statsCallback, "{trigger}");\n"""
-        return result
+{_add_handler("statsCallback", self.other_triggers)}"""
 
     @property
     def css(self):
@@ -2743,6 +2231,16 @@ await datamap.addSelectionHandler(statsCallback);
         return ""
 
 
+_HISTOGRAM_MODES = (
+    "overlaid",
+    "small-multiples",
+    "normalized",
+    "grouped",
+    "separate",
+    "faceted",
+)
+
+
 class Histogram(SelectionHandlerBase):
     """A selection handler that displays histograms or bar charts showing the distribution
     of selected data across one or more fields. Supports multiple visualization modes for
@@ -2777,8 +2275,10 @@ class Histogram(SelectionHandlerBase):
         "grouped", "separate", "faceted". Default is "overlaid".
 
     show_comparison : bool, optional
-        Whether to show the overall dataset distribution for comparison (deprecated in
-        multi-field mode). Default is False.
+        Whether to show the distribution over all points behind that of the selection,
+        scaled to the number of selected points. This applies to charts of a single
+        field: with one field, and in the modes "small-multiples", "separate" and
+        "faceted". Default is False.
 
     max_categories : int, optional
         Maximum number of categories to show in categorical bar charts. Default is 10.
@@ -2826,12 +2326,23 @@ class Histogram(SelectionHandlerBase):
             **kwargs,
         )
         # Support both single field and list of fields
-        if isinstance(field, list):
-            self.initial_fields = field
+        if isinstance(field, (list, tuple)):
+            self.initial_fields = list(field)
         elif field is not None:
             self.initial_fields = [field]
         else:
             self.initial_fields = []
+
+        if len(self.initial_fields) > max_fields:
+            raise ValueError(
+                f"{len(self.initial_fields)} fields given, "
+                f"but max_fields is {max_fields}"
+            )
+        if default_mode not in _HISTOGRAM_MODES:
+            raise ValueError(
+                f"Invalid default_mode {default_mode!r}. "
+                f"Must be one of: {', '.join(_HISTOGRAM_MODES)}"
+            )
 
         self.bins = bins
         self.max_fields = max_fields
@@ -2865,15 +2376,17 @@ class Histogram(SelectionHandlerBase):
             )
         ]
 
+    def prepare(self, context):
+        _check_columns(self.initial_fields, context)
+
     @property
     def javascript(self):
         container_id = self._widgets[0].get_container_id()
-        initial_fields_js = str(self.initial_fields)
 
-        result = f"""
+        return f"""
 // Histogram handler - Multi-field visualization
 const _histContainer = document.getElementById("{container_id}");
-if (_histContainer) _histContainer.style.display = "block"; // Always visible
+_histContainer.style.display = "block"; // Always visible
 
 // Tableau 10 color palette
 const TABLEAU_COLORS = [
@@ -2893,7 +2406,8 @@ const histogramSvg = d3.select("#histogram-svg-wrapper").append("svg")
     .attr("class", "histogram-svg");
 
 // State variables
-let selectedFields = {initial_fields_js};
+let selectedFields = {_js(self.initial_fields)};
+const showComparison = {_js(bool(self.show_comparison))};
 let availableFields = [];
 let fieldColors = {{}};
 let currentMode = "{self.default_mode}";
@@ -2935,7 +2449,8 @@ function calculateSvgHeight(mode, numFields) {{
 // Update SVG wrapper height with animation
 function updateSvgHeight(height) {{
     svgWrapper.style.height = height + "px";
-    histogramSvg.attr("height", height);
+    histogramSvg.attr("height", height)
+        .attr("viewBox", `0 0 {self.width} ${{height}}`);
 }}
 
 // Get consistent color for a field
@@ -3031,9 +2546,7 @@ function updateModeOptions() {{
     
     selectedFields.forEach(field => {{
         if (!datamap.metaData || !datamap.metaData[field]) return;
-        const values = datamap.metaData[field].slice(0, 100);
-        const numericCount = values.filter(v => !isNaN(Number(v)) && v !== null && v !== '').length;
-        const isNumeric = numericCount / values.length > 0.8;
+        const isNumeric = handlerTools.isNumeric(datamap.metaData[field]);
         
         if (isNumeric) allCategorical = false;
         else allNumeric = false;
@@ -3070,47 +2583,55 @@ function addModeOption(value, label) {{
     modeSelector.appendChild(option);
 }}
 
-// Detect field type
-function isNumericField(values) {{
-    const sample = values.slice(0, 100);
-    const numericCount = sample.filter(v => !isNaN(Number(v)) && v !== null && v !== '').length;
-    return numericCount / sample.length > 0.8;
+// Values of a field at the given points, without missing ones
+function getValues(field, points) {{
+    return points.map(i => datamap.metaData[field][i]).filter(v => v !== null && v !== undefined);
 }}
 
-// Create histogram bins
-function createHistogramBins(values, nBins) {{
-    const numericValues = values.map(Number).filter(v => !isNaN(v));
-    if (numericValues.length === 0) return [];
-    
-    const min = Math.min(...numericValues);
-    const max = Math.max(...numericValues);
+// Whether a field is numeric does not depend on the selection
+const numericFields = new Map();
+function isNumericField(field) {{
+    if (!numericFields.has(field)) {{
+        numericFields.set(field, handlerTools.isNumeric(datamap.metaData[field]));
+    }}
+    return numericFields.get(field);
+}}
+
+// Create histogram bins, over the range of the values or a given one
+function createHistogramBins(values, nBins, range = null) {{
+    const numbers = handlerTools.numbers(values);
+    let [min, max] = range || d3.extent(numbers);
+    if (numbers.length === 0 || min === undefined) return [];
+    if (min === max) {{
+        // All values are the same: one bin around it
+        [min, max, nBins] = [min - 0.5, max + 0.5, 1];
+    }}
     const binWidth = (max - min) / nBins;
-    
     const bins = Array.from({{ length: nBins }}, (_, i) => ({{
         x0: min + i * binWidth,
         x1: min + (i + 1) * binWidth,
         count: 0
     }}));
-    
-    numericValues.forEach(val => {{
-        const binIndex = Math.min(Math.floor((val - min) / binWidth), nBins - 1);
-        if (binIndex >= 0) bins[binIndex].count++;
+    numbers.forEach(val => {{
+        bins[Math.max(0, Math.min(Math.floor((val - min) / binWidth), nBins - 1))].count++;
     }});
-    
     return bins;
 }}
 
+// The distribution over all points, scaled to the size of the selection
+const overallValues = new Map();
+function getOverallValues(field) {{
+    if (!overallValues.has(field)) {{
+        overallValues.set(field, getValues(field, d3.range(datamap.metaData[field].length)));
+    }}
+    return overallValues.get(field);
+}}
+const scaleCounts = (items, factor) => items.map(item => ({{ ...item, count: item.count * factor }}));
+
 // Create categorical distribution
 function createCategoricalDistribution(values, maxCategories) {{
-    const counts = {{}};
-    values.forEach(val => {{
-        const key = val === null || val === undefined ? '(null)' : String(val);
-        counts[key] = (counts[key] || 0) + 1;
-    }});
-    
-    const sorted = Object.entries(counts)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, maxCategories);
+    const counts = d3.rollup(values, group => group.length, String);
+    const sorted = [...counts].sort((a, b) => b[1] - a[1]).slice(0, maxCategories);
     
     return sorted.map(([category, count]) => ({{ category, count }}));
 }}
@@ -3220,26 +2741,17 @@ function renderHistogram(selectedPoints) {{
 
 // Check if numeric ranges differ significantly
 function checkRangeWarnings(selectedPoints) {{
-    const numericFields = selectedFields.filter(field => {{
-        if (!datamap.metaData || !datamap.metaData[field]) return false;
-        const values = selectedPoints.map(i => datamap.metaData[field][i]).filter(v => v !== null);
-        return isNumericField(values);
-    }});
+    const fields = selectedFields.filter(isNumericField);
     
-    if (numericFields.length < 2) {{
+    if (fields.length < 2) {{
         warningContainer.style.display = "none";
         return;
     }}
     
     // Calculate range ratios
-    const ranges = numericFields.map(field => {{
-        const values = selectedPoints
-            .map(i => datamap.metaData[field][i])
-            .map(Number)
-            .filter(v => !isNaN(v));
-        const min = Math.min(...values);
-        const max = Math.max(...values);
-        return max - min;
+    const ranges = fields.map(field => {{
+        const [min, max] = d3.extent(handlerTools.numbers(getValues(field, selectedPoints)));
+        return min === undefined ? 0 : max - min;
     }});
     
     const maxRange = Math.max(...ranges);
@@ -3257,13 +2769,17 @@ function checkRangeWarnings(selectedPoints) {{
 
 // Overlaid mode: Semi-transparent overlapping histograms
 function renderOverlaid(selectedPoints) {{
+    if (selectedFields.length === 1 && showComparison) {{
+        renderSeparate(selectedPoints);
+        return;
+    }}
     const g = histogramSvg.append("g")
         .attr("transform", `translate(${{margin.left}},${{margin.top}})`);
     
     // Collect data for all fields
     const fieldsData = selectedFields.map(field => {{
-        const values = selectedPoints.map(i => datamap.metaData[field][i]).filter(v => v !== null);
-        const isNumeric = isNumericField(values);
+        const values = getValues(field, selectedPoints);
+        const isNumeric = isNumericField(field);
         
         if (isNumeric) {{
             return {{
@@ -3302,6 +2818,7 @@ function renderOverlaid(selectedPoints) {{
 function renderOverlaidNumeric(g, fieldsData) {{
     // Find global min/max across all fields
     const allBins = fieldsData.flatMap(d => d.bins);
+    if (allBins.length === 0) return;
     const globalMin = Math.min(...allBins.map(b => b.x0));
     const globalMax = Math.max(...allBins.map(b => b.x1));
     
@@ -3309,7 +2826,7 @@ function renderOverlaidNumeric(g, fieldsData) {{
         .domain([globalMin, globalMax])
         .range([0, chartWidth]);
     
-    const maxCount = Math.max(...allBins.map(b => b.count));
+    const maxCount = d3.max(allBins, b => b.count);
     const y = d3.scaleLinear()
         .domain([0, maxCount])
         .range([chartHeight, 0]);
@@ -3365,8 +2882,8 @@ function renderSeparate(selectedPoints) {{
     const chartHeightEach = (availableHeight - (numFields - 1) * 10) / numFields;  // 10px gap
     
     selectedFields.forEach((field, i) => {{
-        const values = selectedPoints.map(idx => datamap.metaData[field][idx]).filter(v => v !== null);
-        const isNumeric = isNumericField(values);
+        const values = getValues(field, selectedPoints);
+        const isNumeric = isNumericField(field);
         
         const g = histogramSvg.append("g")
             .attr("transform", `translate(${{margin.left}},${{margin.top + i * (chartHeightEach + 10)}})`);
@@ -3381,16 +2898,33 @@ function renderSeparate(selectedPoints) {{
 
 // Single numeric histogram for separate/small multiples mode
 function renderSingleNumericHistogram(g, field, values, height) {{
-    const bins = createHistogramBins(values, {self.bins});
+    const overall = showComparison ? getOverallValues(field) : [];
+    const bins = createHistogramBins(
+        values, {self.bins}, showComparison ? d3.extent(handlerTools.numbers(overall)) : null
+    );
+    if (bins.length === 0) {{
+        renderFieldLabel(g, `${{field}} (no values)`, chartWidth, getFieldColor(field));
+        return;
+    }}
+    const overallBins = scaleCounts(createHistogramBins(overall, {self.bins}), values.length / overall.length);
     
     const x = d3.scaleLinear()
         .domain([bins[0].x0, bins[bins.length - 1].x1])
         .range([0, chartWidth]);
     
     const y = d3.scaleLinear()
-        .domain([0, Math.max(...bins.map(b => b.count))])
+        .domain([0, d3.max([...bins, ...overallBins], b => b.count)])
         .range([height, 0]);
     
+    g.selectAll(".bar-global")
+        .data(overallBins)
+        .enter().append("rect")
+        .attr("class", "bar-global")
+        .attr("x", d => x(d.x0))
+        .attr("width", d => Math.max(0, x(d.x1) - x(d.x0) - 1))
+        .attr("y", d => y(d.count))
+        .attr("height", d => height - y(d.count));
+
     // Bars
     g.selectAll(".bar")
         .data(bins)
@@ -3414,40 +2948,42 @@ function renderSingleNumericHistogram(g, field, values, height) {{
         .selectAll("text")
         .style("font-size", "9px");
     
-    // Field label
-    g.append("text")
-        .attr("x", chartWidth / 2)
-        .attr("y", -5)
-        .attr("text-anchor", "middle")
-        .style("font-size", "10px")
-        .style("font-weight", "bold")
-        .style("fill", getFieldColor(field))
-        .text(field);
+    renderFieldLabel(g, field, chartWidth, getFieldColor(field));
 }}
 
-// Single categorical chart for separate mode
-function renderSingleCategoricalChart(g, field, values, height) {{
+// Single categorical chart for separate and faceted mode
+function renderSingleCategoricalChart(g, field, values, height, width = chartWidth) {{
     const distribution = createCategoricalDistribution(values, {self.max_categories});
+    let overall = [];
+    if (showComparison) {{
+        const allValues = getOverallValues(field);
+        const shown = new Set(distribution.map(d => d.category));
+        overall = scaleCounts(
+            createCategoricalDistribution(allValues, Infinity).filter(d => shown.has(d.category)),
+            values.length / allValues.length
+        );
+    }}
     
     const x = d3.scaleBand()
         .domain(distribution.map(d => d.category))
-        .range([0, chartWidth])
+        .range([0, width])
         .padding(0.2);
     
     const y = d3.scaleLinear()
-        .domain([0, Math.max(...distribution.map(d => d.count))])
+        .domain([0, d3.max([...distribution, ...overall], d => d.count) || 1])
         .range([height, 0]);
     
-    // Bars
-    g.selectAll(".bar")
-        .data(distribution)
-        .enter().append("rect")
-        .attr("class", "bar")
-        .attr("x", d => x(d.category))
-        .attr("width", x.bandwidth())
-        .attr("y", d => y(d.count))
-        .attr("height", d => height - y(d.count))
-        .attr("fill", getFieldColor(field));
+    for (const [className, data] of [["bar-global", overall], ["bar", distribution]]) {{
+        g.selectAll(`.${{className}}`)
+            .data(data)
+            .enter().append("rect")
+            .attr("class", className)
+            .attr("x", d => x(d.category))
+            .attr("width", x.bandwidth())
+            .attr("y", d => y(d.count))
+            .attr("height", d => height - y(d.count));
+    }}
+    g.selectAll(".bar").attr("fill", getFieldColor(field));
     
     // Axes
     g.append("g")
@@ -3463,15 +2999,18 @@ function renderSingleCategoricalChart(g, field, values, height) {{
         .selectAll("text")
         .style("font-size", "9px");
     
-    // Field label
+    renderFieldLabel(g, field, width, getFieldColor(field));
+}}
+
+function renderFieldLabel(g, text, width, color) {{
     g.append("text")
-        .attr("x", chartWidth / 2)
+        .attr("x", width / 2)
         .attr("y", -5)
         .attr("text-anchor", "middle")
         .style("font-size", "10px")
         .style("font-weight", "bold")
-        .style("fill", getFieldColor(field))
-        .text(field);
+        .style("fill", color)
+        .text(text);
 }}
 
 // Small Multiples mode (alias for separate with better spacing)
@@ -3486,7 +3025,7 @@ function renderNormalized(selectedPoints) {{
     
     // Collect and normalize data
     const fieldsData = selectedFields.map(field => {{
-        const values = selectedPoints.map(i => datamap.metaData[field][i]).filter(v => v !== null);
+        const values = getValues(field, selectedPoints);
         const bins = createHistogramBins(values, {self.bins});
         
         // Normalize to 0-1
@@ -3511,6 +3050,7 @@ function renderNormalized(selectedPoints) {{
     // Each field gets its own x-scale based on its data range
     fieldsData.forEach(fieldData => {{
         const bins = fieldData.bins;
+        if (bins.length === 0) return;
         const x = d3.scaleLinear()
             .domain([bins[0].x0, bins[bins.length - 1].x1])
             .range([0, chartWidth]);
@@ -3554,7 +3094,7 @@ function renderGroupedBars(selectedPoints) {{
         .attr("transform", `translate(${{margin.left}},${{margin.top}})`);
     
     const fieldsData = selectedFields.map(field => {{
-        const values = selectedPoints.map(i => datamap.metaData[field][i]).filter(v => v !== null);
+        const values = getValues(field, selectedPoints);
         return {{
             field,
             distribution: createCategoricalDistribution(values, {self.max_categories}),
@@ -3595,7 +3135,7 @@ function renderGroupedBarsInternal(g, fieldsData) {{
     // Draw grouped bars
     allCategories.forEach(category => {{
         const categoryGroup = g.append("g")
-            .attr("transform", `translate(${{x0(category)}}+0)`);
+            .attr("transform", `translate(${{x0(category)}},0)`);
         
         selectedFields.forEach(field => {{
             const count = dataMap.get(field).get(category) || 0;
@@ -3638,245 +3178,22 @@ function renderFaceted(selectedPoints) {{
     const facetWidth = (chartWidth - (numFields - 1) * 10) / numFields;
     
     selectedFields.forEach((field, i) => {{
-        const values = selectedPoints.map(idx => datamap.metaData[field][idx]).filter(v => v !== null);
-        const distribution = createCategoricalDistribution(values, {self.max_categories});
-        
         const g = histogramSvg.append("g")
             .attr("transform", `translate(${{margin.left + i * (facetWidth + 10)}},${{margin.top}})`);
-        
-        const x = d3.scaleBand()
-            .domain(distribution.map(d => d.category))
-            .range([0, facetWidth])
-            .padding(0.2);
-        
-        const y = d3.scaleLinear()
-            .domain([0, Math.max(...distribution.map(d => d.count))])
-            .range([chartHeight, 0]);
-        
-        // Bars
-        g.selectAll(".bar")
-            .data(distribution)
-            .enter().append("rect")
-            .attr("x", d => x(d.category))
-            .attr("width", x.bandwidth())
-            .attr("y", d => y(d.count))
-            .attr("height", d => chartHeight - y(d.count))
-            .attr("fill", getFieldColor(field));
-        
-        // Axes
-        g.append("g")
-            .attr("transform", `translate(0,${{chartHeight}})`)
-            .call(d3.axisBottom(x))
-            .selectAll("text")
-            .attr("transform", "rotate(-45)")
-            .style("text-anchor", "end")
-            .style("font-size", "8px");
-        
-        g.append("g")
-            .call(d3.axisLeft(y).ticks(3))
-            .selectAll("text")
-            .style("font-size", "9px");
-        
-        // Field label
-        g.append("text")
-            .attr("x", facetWidth / 2)
-            .attr("y", -5)
-            .attr("text-anchor", "middle")
-            .style("font-size", "10px")
-            .style("font-weight", "bold")
-            .style("fill", getFieldColor(field))
-            .text(field);
+        renderSingleCategoricalChart(g, field, getValues(field, selectedPoints), chartHeight, facetWidth);
     }});
 }}
 
-// ============ Legacy Render Functions (now unused) ============
-
-// Render numeric histogram
-function renderNumericHistogram(g, values) {{
-    const selectionBins = createHistogramBins(values, {self.bins});
-    const globalBins = {str(self.show_comparison).lower()} && globalDistribution[currentField] 
-        ? globalDistribution[currentField].bins 
-        : null;
-    
-    // Scales
-    const x = d3.scaleLinear()
-        .domain([selectionBins[0].x0, selectionBins[selectionBins.length - 1].x1])
-        .range([0, chartWidth]);
-    
-    const maxCount = Math.max(
-        ...selectionBins.map(d => d.count),
-        ...(globalBins ? globalBins.map(d => d.count) : [0])
-    );
-    
-    const y = d3.scaleLinear()
-        .domain([0, maxCount])
-        .range([chartHeight, 0]);
-    
-    // Global distribution (background)
-    if (globalBins) {{
-        g.selectAll(".bar-global")
-            .data(globalBins)
-            .enter().append("rect")
-            .attr("class", "bar-global")
-            .attr("x", d => x(d.x0))
-            .attr("width", d => Math.max(0, x(d.x1) - x(d.x0) - 1))
-            .attr("y", d => y(d.count))
-            .attr("height", d => chartHeight - y(d.count))
-            .style("fill", "var(--dmp-text-muted-color)")
-            .attr("opacity", 0.5);
-    }}
-    
-    // Selection distribution
-    g.selectAll(".bar-selection")
-        .data(selectionBins)
-        .enter().append("rect")
-        .attr("class", "bar-selection")
-        .attr("x", d => x(d.x0))
-        .attr("width", d => Math.max(0, x(d.x1) - x(d.x0) - 1))
-        .attr("y", d => y(d.count))
-        .attr("height", d => chartHeight - y(d.count))
-        .style("fill", "var(--dmp-accent-color)");
-    
-    // Axes
-    g.append("g")
-        .attr("transform", `translate(0,${{chartHeight}})`)
-        .call(d3.axisBottom(x).ticks(5))
-        .selectAll("text")
-        .style("font-size", "10px");
-    
-    g.append("g")
-        .call(d3.axisLeft(y).ticks(5))
-        .selectAll("text")
-        .style("font-size", "10px");
-    
-    // Labels
-    g.append("text")
-        .attr("x", chartWidth / 2)
-        .attr("y", chartHeight + 35)
-        .attr("text-anchor", "middle")
-        .style("font-size", "11px")
-        .text(currentField);
-    
-    g.append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -chartHeight / 2)
-        .attr("y", -35)
-        .attr("text-anchor", "middle")
-        .style("font-size", "11px")
-        .text("Count");
-}}
-
-// Render categorical bar chart
-function renderCategoricalChart(g, values) {{
-    const selectionDist = createCategoricalDistribution(values, {self.max_categories});
-    
-    // Get global distribution for comparison
-    let globalDist = null;
-    if ({str(self.show_comparison).lower()} && globalDistribution[currentField]) {{
-        globalDist = globalDistribution[currentField].distribution;
-        // Create map for quick lookup
-        const globalMap = new Map(globalDist.map(d => [d.category, d.count]));
-        selectionDist.forEach(d => {{
-            d.globalCount = globalMap.get(d.category) || 0;
-        }});
-    }}
-    
-    // Scales
-    const x = d3.scaleBand()
-        .domain(selectionDist.map(d => d.category))
-        .range([0, chartWidth])
-        .padding(0.2);
-    
-    const maxCount = Math.max(
-        ...selectionDist.map(d => d.count),
-        ...(globalDist ? selectionDist.map(d => d.globalCount || 0) : [0])
-    );
-    
-    const y = d3.scaleLinear()
-        .domain([0, maxCount])
-        .range([chartHeight, 0]);
-    
-    // Global bars (background)
-    if (globalDist) {{
-        g.selectAll(".bar-global")
-            .data(selectionDist)
-            .enter().append("rect")
-            .attr("class", "bar-global")
-            .attr("x", d => x(d.category))
-            .attr("width", x.bandwidth())
-            .attr("y", d => y(d.globalCount || 0))
-            .attr("height", d => chartHeight - y(d.globalCount || 0))
-            .style("fill", "var(--dmp-text-muted-color)")
-            .attr("opacity", 0.5);
-    }}
-    
-    // Selection bars
-    g.selectAll(".bar-selection")
-        .data(selectionDist)
-        .enter().append("rect")
-        .attr("class", "bar-selection")
-        .attr("x", d => x(d.category))
-        .attr("width", x.bandwidth())
-        .attr("y", d => y(d.count))
-        .attr("height", d => chartHeight - y(d.count))
-        .style("fill", "var(--dmp-accent-color)");
-    
-    // Axes
-    g.append("g")
-        .attr("transform", `translate(0,${{chartHeight}})`)
-        .call(d3.axisBottom(x))
-        .selectAll("text")
-        .style("font-size", "10px")
-        .attr("transform", "rotate(-45)")
-        .style("text-anchor", "end");
-    
-    g.append("g")
-        .call(d3.axisLeft(y).ticks(5))
-        .selectAll("text")
-        .style("font-size", "10px");
-    
-    // Y-axis label
-    g.append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -chartHeight / 2)
-        .attr("y", -35)
-        .attr("text-anchor", "middle")
-        .style("font-size", "11px")
-        .text("Count");
-}}
-
 // Histogram callback
-function histogramCallback(selectedPoints) {{
-    if (!datamap.metaData) {{
-        return;
-    }}
-    
-    if (availableFields.length === 0) {{
-        initializeFields();
-    }}
-    
+const histogramCallback = handlerTools.withMetaData(selectedPoints => {{
     currentSelection = selectedPoints;
-    
-    if (selectedPoints.length === 0) {{
-        histogramSvg.selectAll("*").remove();
-        updateSvgHeight(0);  // Collapse container when no selection
-        return;
-    }}
-    
     renderHistogram(selectedPoints);
-}}
+}});
 
-await datamap.addSelectionHandler(histogramCallback);
+// Offer the fields as soon as they are known (the container starts collapsed)
+datamap.metaDataLoaded.then(initializeFields);
 
-// Initialize fields on load (container starts collapsed)
-if (datamap.metaData) {{
-    initializeFields();
-}}
-"""
-        if self.other_triggers:
-            for trigger in self.other_triggers:
-                result += f"""await datamap.addSelectionHandler(histogramCallback, "{trigger}");\n"""
-        return result
+{_add_handler("histogramCallback", self.other_triggers)}"""
 
     @property
     def css(self):
@@ -3969,6 +3286,12 @@ if (datamap.metaData) {{
 
 .histogram-svg {{
     display: block;
+    max-width: 100%;
+}}
+
+.histogram-svg .bar-global {{
+    fill: var(--dmp-text-muted-color);
+    opacity: 0.4;
 }}
 
 .histogram-svg text {{

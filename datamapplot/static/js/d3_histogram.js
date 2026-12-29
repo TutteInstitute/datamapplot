@@ -41,7 +41,8 @@ const D3Histogram = (() => {
      * @returns {boolean} True if the string can be converted to a valid Date object, false otherwise.
      * @private
      */
-    isValidDateStr = dateStr => !isNaN((new Date(dateStr)).getTime());
+    // Only ISO dates, as written by Python: browsers also parse text like "Topic 1".
+    isValidDateStr = dateStr => /^\d{4}-\d{2}-\d{2}(T|$)/.test(dateStr) && !isNaN((new Date(dateStr)).getTime());
 
     /**
      * Builds a D3 histogram based on the provided data.
@@ -229,7 +230,8 @@ const D3Histogram = (() => {
                     isClickPersistenceEnabled: enableClickPersistence,
                     clickedBinId: -1,
                     isClickActive: false,
-                    clickJustDeactivated: false
+                    clickJustDeactivated: false,
+                    selectedBinIds: null
                 }
             };
 
@@ -241,37 +243,93 @@ const D3Histogram = (() => {
         }
 
         /**
+         * The id of an element of this histogram. The first one on a page has the
+         * plain ids, for custom CSS and JavaScript.
+         * @private
+         */
+        #id(name) {
+            const { chartContainerId } = this.state.chart;
+            return chartContainerId === 'd3histogram-container' ? name : `${chartContainerId}-${name}`;
+        }
+
+        /**
          * Draws the chart based on the provided selected, focus indices.
          * It processes the focus data, and draws both the focus and context charts accordingly.
          * 
-         * @param {Array<number>} selectedIndices - An array holding the selected indices.
+         * @param {Iterable<number>} selectedIndices - The points selected elsewhere.
+         * @param {Object} [options]
+         * @param {boolean} [options.keepInteraction=false] - Keep the bins selected in this chart.
          * @returns {undefined} No return value.
          */
-        drawChartWithSelection(selectedIndices) {
+        drawChartWithSelection(selectedIndices, { keepInteraction = false } = {}) {
             //Set focus
             this.#parseFocusData(selectedIndices);
             this.#drawFocusChart();
 
             //Set context
-            this.#reset();
+            this.#afterExternalChange(keepInteraction);
         }
 
         /**
          * Removes focus bounded data and bins, and resets context bins to their default state.
          * 
+         * @param {Object} [options]
+         * @param {boolean} [options.keepInteraction=false] - Keep the bins selected in this chart.
          * @returns {undefined} No return value.
         */
-        removeChartWithSelection() {
+        removeChartWithSelection({ keepInteraction = false } = {}) {
             const { BIN_FOCUS_GROUP_ID: binsFocusGroupId } = D3Histogram;
             const { bounds } = this.state.chart;
 
             // Remove focus
             this.#clearFocusData();
 
-            bounds.select(`#${binsFocusGroupId}`).remove();
+            bounds.select(`#${this.#id(binsFocusGroupId)}`).remove();
 
             // Reset context
-            this.#reset();
+            this.#afterExternalChange(keepInteraction);
+        }
+
+        /**
+         * Updates the look after a change of the selection made elsewhere. This must not
+         * change the selection in turn, or several histograms would do so forever.
+         * @private
+         */
+        #afterExternalChange(keepInteraction) {
+            const { YAXIS_GROUP_ID, INTERACTION_CONTAINER_ID } = D3Histogram;
+            const { bounds } = this.state.chart;
+            if (keepInteraction) {
+                this.#paintBins(this.state.interactions.selectedBinIds);
+                bounds.select(`#${this.#id(YAXIS_GROUP_ID)}`).raise();
+                bounds.select(`#${this.#id(INTERACTION_CONTAINER_ID)}`).raise();
+            } else {
+                this.#reset({ notify: false });
+            }
+        }
+
+        /**
+         * Colors the bins.
+         * @param {Array<number>|null} selectedBinIds - The bins selected in this chart, if any.
+         * @private
+         */
+        #paintBins(selectedBinIds) {
+            const { BIN_RECT_CLASS_ID, BIN_FOCUS_RECT_CLASS_ID } = D3Histogram;
+            const {
+                bounds, binDefaultFillColor, binContextFillColor,
+                binSelectedFillColor, binUnselectedFillColor,
+                binFocusDefaultFillColor, binFocusSelectedFillColor, binFocusUnselectedFillColor
+            } = this.state.chart;
+            this.state.interactions.selectedBinIds = selectedBinIds;
+
+            const fill = (whole, selected, unselected) => (d => {
+                if (selectedBinIds === null) return whole;
+                return selectedBinIds.includes(d.id) ? selected : unselected;
+            });
+            bounds.selectAll(`.${BIN_RECT_CLASS_ID}`).style("fill", this.#hasFocusChart()
+                ? binContextFillColor
+                : fill(binDefaultFillColor, binSelectedFillColor, binUnselectedFillColor));
+            bounds.selectAll(`.${BIN_FOCUS_RECT_CLASS_ID}`).style("fill",
+                fill(binFocusDefaultFillColor, binFocusSelectedFillColor, binFocusUnselectedFillColor));
         }
 
 
@@ -289,7 +347,11 @@ const D3Histogram = (() => {
             // Get data type, and aggregate the raw data based on its type
             const value = rawBinData[0].mean_value;
 
-            if (typeof value === 'number') {
+            if ('label' in rawBinData[0]) {
+                // Only the bins of categories have labels, which may be numbers
+                dataType = DATA_TYPE_E.CATEGORICAL;
+            }
+            else if (typeof value === 'number') {
                 dataType = DATA_TYPE_E.NUMERICAL;
             }
             else if (isValidDateStr(value)) {
@@ -334,7 +396,7 @@ const D3Histogram = (() => {
             binsData.forEach(bin => {
                 const focusBin = {
                     indices: new Set(),
-                    binId: bin.id,
+                    id: bin.id,
                     min: bin.min,
                     max: bin.max,
                     mean: bin.mean,
@@ -347,8 +409,9 @@ const D3Histogram = (() => {
             const selectedSet = new Set(selectedIndices);
             indicesData.forEach((binId, index) => {
                 if (selectedSet.has(index)) {
+                    // Points with a missing value are in no bin
                     const bin = rawFocusData.get(binId);
-                    bin.indices.add(index);
+                    if (bin) bin.indices.add(index);
                 }
             });
 
@@ -473,7 +536,7 @@ const D3Histogram = (() => {
             // --------------------------
             bounds.append("defs")
                 .append("clipPath")
-                .attr("id", CLIP_BOUNDS_ID)
+                .attr("id", this.#id(CLIP_BOUNDS_ID))
                 .append("rect")
                 .attr("width", dimensions.boundedWidth)
                 .attr("height", dimensions.boundedHeight);
@@ -484,14 +547,14 @@ const D3Histogram = (() => {
                 .data(binsData)
                 .join("g");
             const binRects = binGroups.append("rect")
-                .attr("id", (_, i) => `${BIN_RECT_CLASS_ID}${i}`)
+                .attr("id", (_, i) => `${this.#id(BIN_RECT_CLASS_ID)}${i}`)
                 .attr("class", BIN_RECT_CLASS_ID)
                 .attr("x", d => xScale(xAccessor(d)))
                 .attr("y", d => yScale(yAccessor(d)))
                 .attr("width", xScale.bandwidth())
                 .attr("height", d => dimensions.boundedHeight - yScale(yAccessor(d)))
                 .attr("fill", binDefaultFillColor)
-                .attr("clip-path", `url(#${CLIP_BOUNDS_ID})`);
+                .attr("clip-path", `url(#${this.#id(CLIP_BOUNDS_ID)})`);
 
 
             // Axes
@@ -500,7 +563,7 @@ const D3Histogram = (() => {
                 .ticks(logScale ? 2 * YAXIS_TICKS_NB : YAXIS_TICKS_NB)
                 .tickFormat(d => d === yScale.domain()[0] ? '' : yAxisTickFormat(d));
             bounds.append("g")
-                .attr("id", YAXIS_GROUP_ID)
+                .attr("id", this.#id(YAXIS_GROUP_ID))
                 .attr("class", AXIS_CLASS_ID)
                 .style("transform", `translate(-${dimensions.margin.left * .5}px, 0px)`)
                 .call(yAxis);
@@ -510,7 +573,7 @@ const D3Histogram = (() => {
                 .tickFormat(d => this.#getFormattedAxisTickValue(d));
 
             bounds.append("g")
-                .attr("id", XAXIS_GROUP_ID)
+                .attr("id", this.#id(XAXIS_GROUP_ID))
                 .attr("class", AXIS_CLASS_ID)
                 .attr("transform", `translate(0,${dimensions.boundedHeight})`)
                 .call(xAxis);
@@ -518,14 +581,17 @@ const D3Histogram = (() => {
 
             // Title & subtitle
             const chartDiv = document.getElementById(chartContainerId);
+            chartDiv.classList.add('d3histogram-container');
             const titleDiv = document.createElement('div');
-            titleDiv.id = "d3histogram-title";
+            titleDiv.id = this.#id("d3histogram-title");
+            titleDiv.className = "d3histogram-title";
             chartDiv.appendChild(titleDiv);
 
-            d3.select(`#${titleDiv.id}`).html(`<b>${title}</b>`)
+            d3.select(titleDiv).html(`<b>${title}</b>`)
 
             const subtitleDiv = document.createElement('div');
-            subtitleDiv.id = "d3histogram-subtitle";
+            subtitleDiv.id = this.#id("d3histogram-subtitle");
+            subtitleDiv.className = "d3histogram-subtitle";
             chartDiv.appendChild(subtitleDiv);
 
             // Reset bin min and max
@@ -537,7 +603,7 @@ const D3Histogram = (() => {
                 overallBinMax = Math.max(overallBinMax, max);
             });
             const subtitle = this.#getSubtitle([overallBinMin, overallBinMax]);
-            d3.select(`#${subtitleDiv.id}`).html(subtitle);
+            d3.select(subtitleDiv).html(subtitle);
 
 
             this.state.data.overallBinMin = overallBinMin;
@@ -563,22 +629,22 @@ const D3Histogram = (() => {
             let binsFocusData = Array.from(this.state.data.binsFocusData.values());
 
             // Remove prior focus bins, if any
-            bounds.select(`#${BIN_FOCUS_GROUP_ID}`).remove();
+            bounds.select(`#${this.#id(BIN_FOCUS_GROUP_ID)}`).remove();
 
             // Draw focus bins
-            const binsFocusGroup = bounds.append("g").attr("id", BIN_FOCUS_GROUP_ID);
+            const binsFocusGroup = bounds.append("g").attr("id", this.#id(BIN_FOCUS_GROUP_ID));
             const binsFocusGroups = binsFocusGroup.selectAll("g")
                 .data(binsFocusData)
                 .join("g");
             const binFocusRects = binsFocusGroups.append("rect")
-                .attr("id", (_, i) => `${BIN_FOCUS_RECT_CLASS_ID}${i}`)
+                .attr("id", (_, i) => `${this.#id(BIN_FOCUS_RECT_CLASS_ID)}${i}`)
                 .attr("class", BIN_FOCUS_RECT_CLASS_ID)
                 .attr("x", d => xScale(xAccessor(d)))
                 .attr("y", d => yScale(yAccessor(d)))
                 .attr("width", xScale.bandwidth())
                 .attr("height", d => dimensions.boundedHeight - yScale(yAccessor(d)))
                 .attr("fill", binFocusDefaultFillColor)
-                .attr("clip-path", `url(#${CLIP_BOUNDS_ID})`);
+                .attr("clip-path", `url(#${this.#id(CLIP_BOUNDS_ID)})`);
         }
 
         /**
@@ -592,23 +658,17 @@ const D3Histogram = (() => {
         /**
          * Resets the chart and peripherals to their default state.
          * 
-         * @param {boolean} preserveClick - Whether to preserve click state during reset
+         * @param {Object} [options]
+         * @param {boolean} [options.notify=true] - Whether to remove the selection made in this chart
          * @returns {undefined} No return value.
          * @private
          */
-        #reset(preserveClick = false) {
-            const {
-                BIN_RECT_CLASS_ID, BIN_FOCUS_RECT_CLASS_ID,
-                YAXIS_GROUP_ID, INTERACTION_CONTAINER_ID
-            } = D3Histogram;
+        #reset({ notify = true } = {}) {
+            const { YAXIS_GROUP_ID, INTERACTION_CONTAINER_ID } = D3Histogram;
             const { overallBinMin, overallBinMax } = this.state.data;
             const { subtitleDiv } = this.state.peripherals.header;
             const { brush } = this.state.interactions;
-            const {
-                binDefaultFillColor, binContextFillColor,
-                binFocusDefaultFillColor,
-                chartSelectionCallback
-            } = this.state.chart;
+            const { chartSelectionCallback } = this.state.chart;
             let {
                 isBrushingActive, prevBrushedDomain,
                 isPanningActive, prevPanX,
@@ -616,41 +676,18 @@ const D3Histogram = (() => {
                 isClickActive, clickedBinId
             } = this.state.interactions;
 
-            // If there's an active click and we want to preserve it, don't reset colors or callback
-            if (preserveClick && isClickActive) {
-                // Only reset interactions that are not click-related
-                d3.select(`#${INTERACTION_CONTAINER_ID}`).call(brush.clear);
-                prevBrushedDomain = null;
-                isBrushingActive = false;
-                isPanningActive = false;
-                prevHoveredBinId = -1;
-                prevPanX = 0;
-
-                d3.select(`#${YAXIS_GROUP_ID}`).raise();
-                d3.select(`#${INTERACTION_CONTAINER_ID}`).raise();
-
-                this.state.interactions.isBrushingActive = isBrushingActive;
-                this.state.interactions.prevBrushedDomain = prevBrushedDomain;
-                this.state.interactions.prevHoveredBinId = prevHoveredBinId;
-                this.state.interactions.isPanningActive = isPanningActive;
-                this.state.interactions.prevPanX = prevPanX;
-                return;
-            }
-
-            // Complete reset (original behavior)
             // Reset bins
-            d3.selectAll(`.${BIN_RECT_CLASS_ID}`).style("fill", this.#hasFocusChart() ? binContextFillColor : binDefaultFillColor);
-            d3.selectAll(`.${BIN_FOCUS_RECT_CLASS_ID}`).style("fill", binFocusDefaultFillColor);
+            this.#paintBins(null);
 
             // Reset datamap plot
-            chartSelectionCallback(null);
+            if (notify) chartSelectionCallback(null);
 
             // Reset subtitle
             let subtitle = this.#getSubtitle([overallBinMin, overallBinMax]);
-            d3.select(`#${subtitleDiv.id}`).html(subtitle);
+            d3.select(subtitleDiv).html(subtitle);
 
             // Reset interactions
-            d3.select(`#${INTERACTION_CONTAINER_ID}`).call(brush.clear);
+            d3.select(`#${this.#id(INTERACTION_CONTAINER_ID)}`).call(brush.clear);
             prevBrushedDomain = null;
             isBrushingActive = false;
             isPanningActive = false;
@@ -659,8 +696,8 @@ const D3Histogram = (() => {
             isClickActive = false;
             clickedBinId = -1;
 
-            d3.select(`#${YAXIS_GROUP_ID}`).raise();
-            d3.select(`#${INTERACTION_CONTAINER_ID}`).raise();
+            d3.select(`#${this.#id(YAXIS_GROUP_ID)}`).raise();
+            d3.select(`#${this.#id(INTERACTION_CONTAINER_ID)}`).raise();
 
             this.state.interactions.isBrushingActive = isBrushingActive;
             this.state.interactions.prevBrushedDomain = prevBrushedDomain;
@@ -702,11 +739,12 @@ const D3Histogram = (() => {
                 .on("end", e => this.#handleBrushEnd(e));
 
             bounds.append("g")
-                .attr("id", INTERACTION_CONTAINER_ID)
+                .attr("id", this.#id(INTERACTION_CONTAINER_ID))
+                .attr("class", INTERACTION_CONTAINER_ID)
                 .call(brush);
 
             // Set hovering behavior
-            d3.select(`#${INTERACTION_CONTAINER_ID}`)
+            d3.select(`#${this.#id(INTERACTION_CONTAINER_ID)}`)
                 .on('mousedown', e => {
                     e.stopPropagation();  // Prevent lasso selection from intercepting histogram events
                     this.#handleMouseDown(e);
@@ -717,7 +755,7 @@ const D3Histogram = (() => {
                 .on('click', e => this.#handleClick(e));
 
             // Set zoom behavior
-            const maxK = (binCount * BIN_MAX_WIDTH) / dimensions.boundedWidth;
+            const maxK = Math.max(1, (binCount * BIN_MAX_WIDTH) / dimensions.boundedWidth);
 
             const zoom = d3.zoom()
                 .scaleExtent([1, maxK])
@@ -726,7 +764,7 @@ const D3Histogram = (() => {
                 .filter(event => event.type === 'wheel')
                 .on("zoom", e => this.#handleZoom(e));
 
-            d3.select(`#${INTERACTION_CONTAINER_ID}`).call(zoom);
+            d3.select(`#${this.#id(INTERACTION_CONTAINER_ID)}`).call(zoom);
 
             this.state.interactions.brush = brush;
         }
@@ -743,12 +781,8 @@ const D3Histogram = (() => {
          * @private
          */
         #handleBrush(e) {
-            const { DATA_TYPE_E, BIN_RECT_CLASS_ID, BIN_FOCUS_RECT_CLASS_ID } = D3Histogram;
-            const {
-                binSelectedFillColor, binUnselectedFillColor, binContextFillColor,
-                binFocusSelectedFillColor, binFocusUnselectedFillColor,
-                chartSelectionCallback
-            } = this.state.chart;
+            const { DATA_TYPE_E } = D3Histogram;
+            const { chartSelectionCallback } = this.state.chart;
             const { xAccessor, xScale } = this.state.peripherals.axes;
             const { subtitleDiv } = this.state.peripherals.header;
             const { dataType, binsData, binsFocusData } = this.state.data;
@@ -781,25 +815,17 @@ const D3Histogram = (() => {
             prevBrushedDomain = brushedDomainBinned;
 
             // Update bins
-            d3.selectAll(`.${BIN_RECT_CLASS_ID}`)
-                .style("fill", this.#hasFocusChart() ? binContextFillColor
-                    : (_, i) => brushedBinIds.includes(i)
-                        ? binSelectedFillColor : binUnselectedFillColor
-                );
-
-            d3.selectAll(`.${BIN_FOCUS_RECT_CLASS_ID}`)
-                .style("fill", (_, i) => brushedBinIds.includes(i)
-                    ? binFocusSelectedFillColor : binFocusUnselectedFillColor
-                );
+            this.#paintBins(brushedBinIds);
 
             // Update subtitle
             const subtitle = this.#getSubtitle(brushedDomainBinned);
-            d3.select(`#${subtitleDiv.id}`).html(subtitle);
+            d3.select(subtitleDiv).html(subtitle);
 
-            // Update datamap plot
+            // Update datamap plot, with all points of the bins: it combines
+            // them with what is selected elsewhere
             let brushedIndices = new Set();
             brushedBins.forEach(b => {
-                brushedIndices = brushedIndices.union(b.indices);
+                brushedIndices = brushedIndices.union(binsData.get(b.id).indices);
             });
             chartSelectionCallback(brushedIndices);
 
@@ -833,11 +859,11 @@ const D3Histogram = (() => {
         #removeBrush() {
             const { INTERACTION_CONTAINER_ID } = D3Histogram;
 
-            d3.select(`#${INTERACTION_CONTAINER_ID}`)
+            d3.select(`#${this.#id(INTERACTION_CONTAINER_ID)}`)
                 .selectAll(".handle")
                 .style("display", "none");
 
-            d3.select(`#${INTERACTION_CONTAINER_ID}`)
+            d3.select(`#${this.#id(INTERACTION_CONTAINER_ID)}`)
                 .selectAll(".selection")
                 .style("display", "none");
         }
@@ -938,12 +964,7 @@ const D3Histogram = (() => {
         * @private
         */
         #handleHover(e) {
-            const { BIN_RECT_CLASS_ID, BIN_FOCUS_RECT_CLASS_ID } = D3Histogram;
-            const {
-                binSelectedFillColor, binUnselectedFillColor, binContextFillColor,
-                binFocusSelectedFillColor, binFocusUnselectedFillColor,
-                chartSelectionCallback
-            } = this.state.chart;
+            const { chartSelectionCallback } = this.state.chart;
             const { xAccessor, xScale } = this.state.peripherals.axes;
             const { subtitleDiv } = this.state.peripherals.header;
             const { binsData, binsFocusData } = this.state.data;
@@ -967,24 +988,17 @@ const D3Histogram = (() => {
             prevHoveredBinId = hoveredBinId;
 
             // Locate hovered bin
-            const binClassId = this.#hasFocusChart() ? BIN_FOCUS_RECT_CLASS_ID : BIN_RECT_CLASS_ID;
-            const hoveredBin = d3.select(`#${binClassId}${hoveredBinId}`).data()[0];
+            const hoveredBin = data.get(hoveredBinId);
 
             // Update subtitle
             const subtitle = this.#getSubtitle([hoveredBin.min, hoveredBin.max]);
-            d3.select(`#${subtitleDiv.id}`).html(subtitle);
+            d3.select(subtitleDiv).html(subtitle);
 
             // Update bins
-            d3.selectAll(`.${BIN_RECT_CLASS_ID}`)
-                .style("fill", (_, i) => this.#hasFocusChart()
-                    ? binContextFillColor
-                    : i == hoveredBinId ? binSelectedFillColor : binUnselectedFillColor);
-
-            d3.selectAll(`.${BIN_FOCUS_RECT_CLASS_ID}`)
-                .style("fill", (_, i) => i == hoveredBinId ? binFocusSelectedFillColor : binFocusUnselectedFillColor);
+            this.#paintBins([hoveredBinId]);
 
             // Update datamap plot
-            chartSelectionCallback(hoveredBin.indices);
+            chartSelectionCallback(binsData.get(hoveredBinId).indices);
 
 
             this.state.interactions.prevHoveredBinId = prevHoveredBinId;
@@ -1020,14 +1034,14 @@ const D3Histogram = (() => {
             }
 
             xScale.range(pannedRange);
-            wrapper.select(`#${XAXIS_GROUP_ID}`).call(xAxis);
+            wrapper.select(`#${this.#id(XAXIS_GROUP_ID)}`).call(xAxis);
 
             // Update y-scale and y-axis
             const pannedDomain = originalXScaleRange.map(xScale.invert, xScale);
             const pannedBinsData = Array.from(binsData.values()).filter(d => xAccessor(d) >= pannedDomain[0] && xAccessor(d) <= pannedDomain[1]);
 
             yScale.domain([0, d3.max(pannedBinsData, yAccessor)]);
-            wrapper.select(`#${YAXIS_GROUP_ID}`)
+            wrapper.select(`#${this.#id(YAXIS_GROUP_ID)}`)
                 .transition()
                 .call(yAxis);
 
@@ -1071,7 +1085,7 @@ const D3Histogram = (() => {
 
             xAxis.tickValues(this.#getAxisTickValues(xScale, XAXIS_TICKS_NB * e.transform.k));
 
-            wrapper.select(`#${XAXIS_GROUP_ID}`)
+            wrapper.select(`#${this.#id(XAXIS_GROUP_ID)}`)
                 .transition()
                 .call(xAxis);
 
@@ -1080,7 +1094,7 @@ const D3Histogram = (() => {
             const zoomedData = Array.from(binsData.values()).filter(d => xAccessor(d) >= zoomedDomain[0] && xAccessor(d) <= zoomedDomain[1]);
 
             yScale.domain([0, d3.max(zoomedData, yAccessor)]);
-            wrapper.select(`#${YAXIS_GROUP_ID}`)
+            wrapper.select(`#${this.#id(YAXIS_GROUP_ID)}`)
                 .transition()
                 .call(yAxis);
 
@@ -1108,7 +1122,6 @@ const D3Histogram = (() => {
             const { isClickPersistenceEnabled } = this.state.interactions;
             if (!isClickPersistenceEnabled) return;
 
-            const { BIN_RECT_CLASS_ID, BIN_FOCUS_RECT_CLASS_ID } = D3Histogram;
             const { chartSelectionCallback } = this.state.chart;
             const { xAccessor, xScale } = this.state.peripherals.axes;
             const { binsData, binsFocusData } = this.state.data;
@@ -1150,42 +1163,18 @@ const D3Histogram = (() => {
                 this.state.interactions.isClickActive = isClickActive;
                 this.state.interactions.clickedBinId = clickedBinId;
 
-                const binClassId = this.#hasFocusChart() ? BIN_FOCUS_RECT_CLASS_ID : BIN_RECT_CLASS_ID;
-                const clickedBin = d3.select(`#${binClassId}${clickedBinId}`).data()[0];
+                const clickedBin = data.get(clickedBinId);
 
-                chartSelectionCallback(clickedBin.indices);
-                this.#updateBinColors(clickedBinId);
+                chartSelectionCallback(binsData.get(clickedBinId).indices);
+                this.#paintBins([clickedBinId]);
 
                 // Update subtitle to show the selected bar's range
                 const { subtitleDiv } = this.state.peripherals.header;
                 const subtitle = this.#getSubtitle([clickedBin.min, clickedBin.max]);
-                d3.select(`#${subtitleDiv.id}`).html(subtitle);
+                d3.select(subtitleDiv).html(subtitle);
             }
 
 
-        }
-
-        /**  
-         * Updates the colors of histogram bins based on the selected bin ID.  
-         *   
-         * @param {number} selectedBinId - The ID of the bin that should be highlighted as selected  
-         * @returns {void} No return value  
-         * @private  
-         */
-        #updateBinColors(selectedBinId) {
-            const { BIN_RECT_CLASS_ID, BIN_FOCUS_RECT_CLASS_ID } = D3Histogram;
-            const {
-                binSelectedFillColor, binUnselectedFillColor, binContextFillColor,
-                binFocusSelectedFillColor, binFocusUnselectedFillColor
-            } = this.state.chart;
-
-            d3.selectAll(`.${BIN_RECT_CLASS_ID}`)
-                .style("fill", (_, i) => this.#hasFocusChart()
-                    ? binContextFillColor
-                    : i == selectedBinId ? binSelectedFillColor : binUnselectedFillColor);
-
-            d3.selectAll(`.${BIN_FOCUS_RECT_CLASS_ID}`)
-                .style("fill", (_, i) => i == selectedBinId ? binFocusSelectedFillColor : binFocusUnselectedFillColor);
         }
 
         //#endregion Interactions
@@ -1261,7 +1250,7 @@ const D3Histogram = (() => {
             const { dataType, binsData } = this.state.data;
 
             if (dataType === DATA_TYPE_E.CATEGORICAL) {
-                return range[0] === range[1] ? `<b>${binsData.get(range[0]).label}</b>` : '';
+                return range[0] === range[1] ? `<b>${escapeHtml(binsData.get(range[0]).label)}</b>` : '';
             }
 
             let formattedRange = null;
@@ -1288,9 +1277,7 @@ const D3Histogram = (() => {
             const { binsData } = this.state.data;
 
             const tickBin = Array.from(binsData.values()).filter(b => xAccessor(b) === value)[0];
-            const firstWhiteSpaceIndex = tickBin.label.indexOf(' ');
-
-            return firstWhiteSpaceIndex !== -1 ? tickBin.label.slice(0, firstWhiteSpaceIndex) : tickBin.label;
+            return String(tickBin.label).split(' ')[0];
         }
 
         /**

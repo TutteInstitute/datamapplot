@@ -26,13 +26,13 @@
     },
     "colormap-selector": {
         "location": "bottom-left",
-        "order": 1,
+        "order": 0,
         "visible": true,
         "_positional_only": true
     },
     "histogram": {
         "location": "bottom-left",
-        "order": 0,
+        "order": 1,
         "visible": true,
         "_positional_only": true
     },
