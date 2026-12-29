@@ -52,6 +52,7 @@ class RESTSearchWidget {
                     </div>
                 ` : ''}
                 <div class="dmp-text rest-search-error" style="display: none;"></div>
+                <div class="dmp-list dmp-scroll rest-search-results" hidden></div>
             </div>
         `;
     }
@@ -63,6 +64,12 @@ class RESTSearchWidget {
         input.addEventListener('input', (e) => this.handleInput(e.target.value));
         clearBtn.addEventListener('click', () => this.clearSearch());
         
+        const list = document.querySelector(`#${this.containerId} .rest-search-results`);
+        list.addEventListener('click', (e) => {
+            const row = e.target.closest('.dmp-row');
+            if (row) this.datamap.zoomToPoints([Number(row.dataset.pointId)]);
+        });
+
         // Enter key triggers immediate search (bypass debounce)
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
@@ -209,13 +216,15 @@ class RESTSearchWidget {
     handleResults(results) {
         this.lastResults = results;
 
+        this.showResults(results);
+
         // Extract point IDs from results
         const pointIds = results
             .map(result => result[this.config.id_field])
             .filter(id => id !== undefined && id !== null);
 
         if (pointIds.length === 0) {
-            this.showError('No results found');
+            this.showError(this.config.no_results_text);
             this.updateResultCount(0);
             this.datamap.removeSelection(this.selectionKind);
             return;
@@ -225,11 +234,40 @@ class RESTSearchWidget {
         this.updateResultCount(pointIds.length);
 
         this.datamap.addSelection(pointIds.map(Number), this.selectionKind, { mode: 'replace' });
+        if (this.config.zoom_to_results) this.datamap.zoomToPoints(pointIds.map(Number));
+    }
+
+    /** List the first results, if there is a template for them. */
+    showResults(results) {
+        const list = document.querySelector(`#${this.containerId} .rest-search-results`);
+        const { result_template: template, max_listed: maxListed, id_field: idField } = this.config;
+        const rows = template ? results.filter(result => (result[idField] ?? null) !== null).slice(0, maxListed) : [];
+        list.hidden = rows.length === 0;
+        list.replaceChildren(...rows.map(result => {
+            const row = document.createElement('div');
+            row.className = 'dmp-row';
+            row.dataset.pointId = result[idField];
+            // Names may have dots, for values inside of others
+            row.textContent = template.replace(/\{([^{}]+)\}/g, (_, path) => (
+                path.split('.').reduce((value, key) => value?.[key], result) ?? ''
+            ));
+            return row;
+        }));
+    }
+
+    getState() {
+        return { query: document.querySelector(`#${this.containerId} .rest-search-input`).value };
+    }
+
+    setState({ query = '' } = {}) {
+        document.querySelector(`#${this.containerId} .rest-search-input`).value = query;
+        this.handleInput(query);
     }
 
     handleError(error) {
         console.error('REST Search error:', error);
-        this.showError(`Search failed: ${error.message}`);
+        this.showError(this.config.error_text.replace('{error}', () => error.message));
+        this.showResults([]);
         this.updateResultCount(0);
     }
 
@@ -248,6 +286,7 @@ class RESTSearchWidget {
         this.lastResults = [];
         this.hideError();
         this.hideLoading();
+        this.showResults([]);
         this.updateResultCount(0);
         this.datamap.removeSelection(this.selectionKind);
     }
@@ -288,8 +327,8 @@ class RESTSearchWidget {
                 countSpan.textContent = `${count} result${count !== 1 ? 's' : ''} found`;
                 infoDiv.style.display = 'block';
             } else if (this.lastQuery.length >= this.config.min_query_length) {
-                countSpan.textContent = 'No results found';
-                infoDiv.style.display = 'block';
+                // The message says so already
+                infoDiv.style.display = 'none';
             } else {
                 infoDiv.style.display = 'none';
             }

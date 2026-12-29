@@ -764,7 +764,7 @@ def legacy_widget_flags_from_widgets(widgets):
     for w in widgets:
         if isinstance(w, HistogramWidget):
             histogram_ctx = {
-                "histogram_data": w.histogram_data,
+                "histogram_data": w.page_data,
                 "histogram_settings": {
                     "histogram_width": w.histogram_width,
                     "histogram_height": w.histogram_height,
@@ -820,11 +820,12 @@ def collect_widget_data(widgets):
 
     for widget in widgets:
         # HistogramWidget: needs external data array
-        if isinstance(widget, HistogramWidget) and widget.histogram_data is not None:
+        if isinstance(widget, HistogramWidget) and widget.page_data is not None:
             widget_data["histograms"].append(
                 {
                     "widget_id": widget.widget_id,
-                    "data": widget.histogram_data,
+                    "data": widget.page_data,
+                    "series": widget._series,
                     "settings": {
                         "width": widget.histogram_width,
                         "height": widget.histogram_height,
@@ -843,11 +844,12 @@ def collect_widget_data(widgets):
 
         # ColormapSelectorWidget: needs colormap list
         elif isinstance(widget, ColormapSelectorWidget):
-            if hasattr(widget, "colormap_metadata") and widget.colormap_metadata:
+            colormaps = widget.page_colormaps or widget.colormap_metadata
+            if colormaps:
                 widget_data["colormaps"].append(
                     {
                         "widget_id": widget.widget_id,
-                        "available_colormaps": widget.colormap_metadata,
+                        "available_colormaps": colormaps,
                     }
                 )
 
@@ -919,6 +921,8 @@ def encode_widget_data(widget_data, point_data_length):
                 ),
                 "rawIndexData": index_data.tolist(),  # Series.tolist() returns list of bin IDs
             }
+            if hist["series"] is not None:
+                encoded["histograms"][hist["widget_id"]]["series"] = hist["series"]
     if widget_data["colormaps"]:
         encoded["colormaps"] = {
             cm["widget_id"]: cm["available_colormaps"]

@@ -19,10 +19,46 @@ const handlerTools = {
     };
   },
 
-  /** The hover text of each of the given points; empty where there is none. */
-  texts(points) {
-    const { hover_text: hoverText } = datamap.metaData || {};
-    return Array.from(points, (i) => String(hoverText?.[i] ?? ''));
+  /** The hover text, or another column, of each of the given points; empty where there is none. */
+  texts(points, column = 'hover_text') {
+    const values = datamap.metaData?.[column];
+    return Array.from(points, (i) => String(values?.[i] ?? ''));
+  },
+
+  /** A date from the metadata. Dates have no time zone, so they are in that of the reader. */
+  parseDate(value) {
+    const text = String(value);
+    return new Date(text.includes('T') ? text : `${text}T00:00:00`);
+  },
+
+  /**
+   * A value as text.
+   * @param {Object} field  Its Field in Python, if there is one: kind, format.
+   */
+  formatValue(value, field) {
+    if (value === null || value === undefined) return '';
+    if (field?.format) {
+      return field.kind === 'date'
+        ? d3.timeFormat(field.format)(this.parseDate(value))
+        : d3.format(field.format)(value);
+    }
+    return typeof value === 'object' ? JSON.stringify(value) : String(value);
+  },
+
+  /** A value as HTML, which is plain text unless the field says otherwise. */
+  formatHtml(value, field) {
+    const text = this.formatValue(value, field);
+    return field?.html ? text : escapeHtml(text);
+  },
+
+  /**
+   * Fill in the metadata of a point for each {column} of an HTML template.
+   * @param {Object} fields  The fields to format, by name.
+   */
+  fillTemplate(template, point, fields = {}) {
+    return template.replace(/\{([^{}]+)\}/g, (match, name) => (
+      name in datamap.metaData ? this.formatHtml(datamap.metaData[name][point], fields[name]) : match
+    ));
   },
 
   /** Up to n random elements, in random order. */

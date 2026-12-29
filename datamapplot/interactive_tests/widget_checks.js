@@ -9,6 +9,31 @@ window.widgetChecks = (() => {
     if (a !== b) throw new Error(`${what}: got ${a.slice(0, 300)}, expected ${b.slice(0, 300)}`);
   };
   const ok = (value, what) => { if (!value) throw new Error(what); };
+  // Wait for something that takes frames to happen: they are slow without a GPU
+  const until = async (test, what) => {
+    const start = performance.now();
+    const map = datamap.deckgl.animationLoop;
+    const mapStart = map.timeline.getTime();
+    let frames = 0;
+    let waiting = true;
+    const count = () => { frames += 1; if (waiting) requestAnimationFrame(count); };
+    requestAnimationFrame(count);
+    try {
+      while (!test()) {
+        const time = performance.now() - start;
+        // Whether the page gets frames, and whether the map still draws in them
+        ok(time < 30000, `not in time: ${typeof what === 'function' ? what() : what} (${[
+          `${frames} frames in ${Math.round(time)} ms`,
+          `clock of the map: ${Math.round(map.timeline.getTime() - mapStart)} ms`,
+          `WebGL context lost: ${Boolean(map.device?.isLost)}`,
+          `error: ${map._error || 'none'}`,
+        ].join(', ')})`);
+        await wait(50);
+      }
+    } finally {
+      waiting = false;
+    }
+  };
   const selected = () => [...datamap.getSelectedIndices()].map(Number).sort((a, b) => a - b);
   const where = (test) => [...Array(600).keys()].filter(test);
   const shown = () => {
@@ -445,6 +470,6 @@ window.widgetChecks = (() => {
       && datamap.deckgl.viewManager && datamap.widgets && $('#topic-tree-body-2')),
     run: (name) => checks[name](),
     add: (more) => Object.assign(checks, more),
-    tools: { wait, $, $$, same, ok, selected, where, select, type, button, shown },
+    tools: { wait, until, $, $$, same, ok, selected, where, select, type, button, shown },
   };
 })();

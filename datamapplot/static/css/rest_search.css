@@ -34,3 +34,12 @@
 .rest-search-error {
     color: var(--dmp-danger-color);
 }
+
+.rest-search-results {
+    max-height: 200px;
+    margin-top: calc(var(--dmp-space) / 2);
+}
+
+.rest-search-results > .dmp-row {
+    cursor: pointer;
+}

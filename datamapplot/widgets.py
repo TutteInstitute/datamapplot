@@ -12,11 +12,17 @@ import re
 import warnings
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
+from pandas.api.types import (
+    is_bool_dtype,
+    is_datetime64_any_dtype,
+    is_numeric_dtype,
+)
 
 from datamapplot.annotations import annotations_for_page, read_annotations
 from datamapplot.config import ConfigManager
-from datamapplot.fields import Field
+from datamapplot.fields import Field, read_values, split_by_category
 
 cfg = ConfigManager()
 
@@ -120,6 +126,46 @@ class WidgetContext:
         """
         center = self.points.attrs.get("coordinates", {}).get("center", (0.0, 0.0))
         return (x - center[0]) * self.scale, (y - center[1]) * self.scale
+
+
+def _to_js(value):
+    """Write a value as JavaScript that is safe inside a script element."""
+    return json.dumps(value).replace("</", "<\\/")
+
+
+def _check_choice(name, value, choices):
+    if value not in choices:
+        raise ValueError(
+            f"Invalid {name} {value!r}. Must be one of: "
+            + ", ".join(repr(choice) for choice in choices)
+        )
+    return value
+
+
+def _point_indices(members, n_points, what):
+    """The indices of points given as indices, or as a boolean mask."""
+    members = np.asarray(members)
+    if members.dtype == bool:
+        if members.shape != (n_points,):
+            raise ValueError(
+                f"The mask of {what} has the shape {members.shape}, "
+                f"but there are {n_points} points"
+            )
+        return np.flatnonzero(members).tolist()
+    if members.size == 0:
+        return []
+    if members.ndim != 1 or not np.issubdtype(members.dtype, np.integer):
+        raise TypeError(f"{what} must be a list of indices, or a boolean mask")
+    if members.min() < 0 or members.max() >= n_points:
+        raise ValueError(
+            f"{what} has indices that are not among the {n_points} points"
+        )
+    return np.unique(members).tolist()
+
+
+def _js_options(options):
+    """Write options as the properties of an object in JavaScript."""
+    return "".join(f"{name}: {_to_js(value)},\n        " for name, value in options.items())
 
 
 def _suffix_ids(text, ids, suffix):
@@ -660,13 +706,34 @@ class SearchWidget(WidgetBase):
     placeholder : str, optional
         Placeholder text for search input. Default is "Search".
 
-    search_field : str or Field, optional
+    search_field : str, Field or list, optional
         The metadata column to search: "hover_text", or a column of
-        ``extra_point_data``. Default is "hover_text".
+        ``extra_point_data``. A list searches several columns: a point is found
+        if any of them matches. Default is "hover_text".
 
     show_filter_labels : bool, optional
         Show a "Filter labels" checkbox that, when checked, hides the labels
         of clusters with no search results. Default is True.
+
+    match : str, optional
+        How to search: "substring" finds the text as it is typed, "words" finds
+        points with all of the words, in any order, and "regex" takes the text
+        as a regular expression. Default is "substring".
+
+    case_sensitive : bool, optional
+        Whether upper and lower case letters differ. Default is False.
+
+    min_length : int, optional
+        Start to search when the text is this long. Default is 1.
+
+    show_count : bool, optional
+        Whether to show the number of results. Default is False.
+
+    initial_query : str, optional
+        A search made when the plot opens. Default is "" (none).
+
+    zoom_to_results : bool, optional
+        Whether to move the map to the results of a search. Default is False.
 
     **kwargs
         Additional keyword arguments passed to WidgetBase
@@ -680,6 +747,12 @@ class SearchWidget(WidgetBase):
         placeholder="Search",
         search_field="hover_text",
         show_filter_labels=True,
+        match="substring",
+        case_sensitive=False,
+        min_length=1,
+        show_count=False,
+        initial_query="",
+        zoom_to_results=False,
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "search")
@@ -688,14 +761,26 @@ class SearchWidget(WidgetBase):
         super().__init__(**kwargs)
 
         self.placeholder = placeholder
-        self.search_field = Field.of(search_field).name
+        fields = [search_field] if isinstance(search_field, (str, Field)) else search_field
+        self.search_fields = [Field.of(field).name for field in fields]
+        if not self.search_fields:
+            raise ValueError("search_field must name at least one column")
+        # The first one, for scripts that use datamap.searchField
+        self.search_field = self.search_fields[0]
         self.show_filter_labels = show_filter_labels
+        self.match = _check_choice("match", match, ["substring", "words", "regex"])
+        self.case_sensitive = case_sensitive
+        self.min_length = min_length
+        self.show_count = show_count
+        self.initial_query = initial_query
+        self.zoom_to_results = zoom_to_results
 
     def prepare(self, context):
-        if self.search_field in context.metadata.columns:
+        missing = [f for f in self.search_fields if f not in context.metadata.columns]
+        if not missing:
             return None
-        if self.search_field != "hover_text":
-            Field(self.search_field).resolve(context.metadata)  # raises
+        if self.search_fields != ["hover_text"]:
+            Field(missing[0]).resolve(context.metadata)  # raises
         columns = ", ".join(str(name) for name in context.metadata.columns)
         warnings.warn(
             "The search widget has nothing to search, as there is no hover text. "
@@ -717,9 +802,14 @@ class SearchWidget(WidgetBase):
     <input type="checkbox" id="filter-labels-checkbox{suffix}" />
     Filter labels
   </label>"""
+        value = f' value="{html.escape(self.initial_query)}"' if self.initial_query else ""
+        count = ""
+        if self.show_count:
+            count = f"""
+  <div id="search-count{suffix}" class="dmp-empty search-count" role="status" hidden></div>"""
         return f"""
 <div id="{self.get_container_id()}" class="container-box">
-  <div class="dmp-search"><input autocomplete="off" type="search" id="{self.search_item_id}" placeholder="{html.escape(self.placeholder)}" /></div>{filter_labels}
+  <div class="dmp-search"><input autocomplete="off" type="search" id="{self.search_item_id}" placeholder="{html.escape(self.placeholder)}"{value} /></div>{count}{filter_labels}
 </div>
 """
 
@@ -737,17 +827,28 @@ class SearchWidget(WidgetBase):
   font-size: 0.8em;
   cursor: pointer;
 }}
+#{self.get_container_id()} .search-count {{
+  margin-top: 4px;
+}}
 """
 
     @property
     def javascript(self):
         """Connect the search box to the DataMap."""
+        suffix = self.instance_suffix
+        options = {
+            "inputId": self.search_item_id,
+            "checkboxId": f"filter-labels-checkbox{suffix}",
+            "countId": f"search-count{suffix}" if self.show_count else None,
+            "fields": self.search_fields,
+            "match": self.match,
+            "caseSensitive": self.case_sensitive,
+            "minLength": self.min_length,
+            "zoomToResults": self.zoom_to_results,
+        }
         return f"""
-window.datamap.connectSearch({{
-    inputId: {json.dumps(self.search_item_id)},
-    checkboxId: {json.dumps(f"filter-labels-checkbox{self.instance_suffix}")},
-    field: {json.dumps(self.search_field)},
-}});
+window.datamap.widgets = window.datamap.widgets || {{}};
+window.datamap.widgets[{json.dumps(self.widget_id)}] = window.datamap.connectSearch({_to_js(options)});
 """
 
 
@@ -781,6 +882,28 @@ class TopicTreeWidget(WidgetBase):
         Whether the tree can be resized by dragging the handle in its bottom
         right corner. Default is True.
 
+    initial_depth : int, optional
+        The number of levels that are open at first. Default is 1.
+
+    max_depth : int or None, optional
+        The number of levels in the tree, from the coarsest one. Default is
+        None (all).
+
+    sort_by : str or None, optional
+        The order of the topics below each other: "size" for the largest first,
+        or "name". Default is None (the order of the clusters).
+
+    show_counts : bool, optional
+        Whether to show the number of points of each topic. Default is False.
+
+    hide_unlabelled : bool, optional
+        Whether to leave out unlabelled points, listed as "Minor subtopics".
+        Default is False.
+
+    on_label_click : str, optional
+        What clicking on a topic does: "zoom" to it, "select" its points, or
+        "both". Default is "zoom".
+
     **kwargs
         Additional keyword arguments passed to WidgetBase
     """
@@ -798,6 +921,12 @@ class TopicTreeWidget(WidgetBase):
         button_on_click=None,
         button_icon="&#128194;",
         resizable=True,
+        initial_depth=1,
+        max_depth=None,
+        sort_by=None,
+        show_counts=False,
+        hide_unlabelled=False,
+        on_label_click="zoom",
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "topic-tree")
@@ -812,6 +941,17 @@ class TopicTreeWidget(WidgetBase):
         self.color_bullets = color_bullets
         self.button_on_click = button_on_click
         self.button_icon = button_icon
+        self.initial_depth = initial_depth
+        self.max_depth = max_depth
+        for name, depth in [("initial_depth", initial_depth), ("max_depth", max_depth)]:
+            if depth is not None and depth < 1:
+                raise ValueError(f"{name} must be at least 1, got {depth!r}")
+        self.sort_by = _check_choice("sort_by", sort_by, [None, "size", "name"])
+        self.show_counts = show_counts
+        self.hide_unlabelled = hide_unlabelled
+        self.on_label_click = _check_choice(
+            "on_label_click", on_label_click, ["zoom", "select", "both"]
+        )
         self._button_code = None
 
     def prepare(self, context):
@@ -885,6 +1025,12 @@ class TopicTreeWidget(WidgetBase):
                 fontSize: {json.dumps(self.font_size)},
                 colorBullets: {str(self.color_bullets).lower()},
                 resizable: {str(self.resizable).lower()},
+                initialDepth: {json.dumps(self.initial_depth)},
+                maxDepth: {json.dumps(self.max_depth)},
+                sortBy: {json.dumps(self.sort_by)},
+                showCounts: {json.dumps(self.show_counts)},
+                hideUnlabelled: {json.dumps(self.hide_unlabelled)},
+                onLabelClick: {json.dumps(self.on_label_click)},
                 idSuffix: {json.dumps(self.instance_suffix)},
             }}
         );
@@ -923,6 +1069,20 @@ class HistogramWidget(WidgetBase):
     ----------
     histogram_data : array-like
         Data for histogram bins
+
+    field : str or Field, optional
+        A metadata column to show, instead of ``histogram_data``: a column of
+        ``extra_point_data``. Its label is the title, unless one is given, and
+        its format is used for the axis.
+
+    color_by : str, Field or array-like, optional
+        Split each bin by category, as stacked bars with a colour for each: a
+        metadata column, or a value for each point. The smaller ones of many
+        categories are combined into "Other". Default is None.
+
+    color_mapping : dict, optional
+        The colour of each category of ``color_by``. By default, colours are
+        chosen.
 
     histogram_width : int, optional
         Width of histogram in pixels. Default is 300.
@@ -964,6 +1124,24 @@ class HistogramWidget(WidgetBase):
         Whether clicking a bin keeps it selected (clicking it again
         deselects it). Default is False.
 
+    histogram_percent : bool, optional
+        Show percentages instead of numbers of points. A selection is then
+        shown as percentages of the selected points, so that its distribution
+        can be compared with that of all points. Default is False.
+
+    histogram_tick_format : str or None, optional
+        A `d3 format <https://d3js.org/d3-format>`__ string for numbers, or a
+        `d3 time format <https://d3js.org/d3-time-format>`__ string for dates.
+        Default is None (the format of ``field``, if any).
+
+    histogram_initial_selection : sequence or None, optional
+        What is selected when the plot opens: the (start, end) of a range,
+        rounded to whole bins, or a list of categories. Default is None.
+
+    resizable : bool, optional
+        Whether the histogram can be resized by dragging the handle in its
+        corner. Default is False.
+
     **kwargs
         Additional keyword arguments passed to WidgetBase
     """
@@ -986,22 +1164,22 @@ class HistogramWidget(WidgetBase):
         histogram_group_datetime_by=None,
         histogram_range=None,
         histogram_enable_click_persistence=False,
+        field=None,
+        color_by=None,
+        color_mapping=None,
+        histogram_percent=False,
+        histogram_tick_format=None,
+        histogram_initial_selection=None,
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "d3histogram")
         kwargs.setdefault("location", "bottom-left")
         kwargs.setdefault("order", 1)
         super().__init__(**kwargs)
-        if self.resizable:
-            # Unlike the minimap (canvas redraw) or HTML widgets (reflow), the
-            # D3 chart bakes its size into scales, axes, clip path, brush and
-            # zoom extents at construction and has no resize/teardown method.
-            # Zoom/pan/brush state is also in pixels. Needs an in-place
-            # D3Histogram.resize() before this can be supported.
-            warnings.warn(
-                "HistogramWidget does not support resizable=True yet; ignoring."
-            )
-            self.resizable = False
+        if field is not None and histogram_data is not None:
+            raise ValueError("Give either field or histogram_data, not both")
+        if isinstance(histogram_initial_selection, str):
+            raise TypeError("histogram_initial_selection must be a list of values")
 
         self.histogram_data = histogram_data
         self.histogram_width = histogram_width
@@ -1016,6 +1194,51 @@ class HistogramWidget(WidgetBase):
         self.histogram_group_datetime_by = histogram_group_datetime_by
         self.histogram_range = histogram_range
         self.histogram_enable_click_persistence = histogram_enable_click_persistence
+        self.field = None if field is None else Field.of(field)
+        self.color_by = color_by
+        self.color_mapping = color_mapping
+        self.histogram_percent = histogram_percent
+        self.histogram_tick_format = histogram_tick_format
+        self.histogram_initial_selection = histogram_initial_selection
+        # For the plot being rendered; see prepare
+        self.page_data = histogram_data
+        self._page_field = None
+        self._series = None
+
+    def prepare(self, context):
+        """Read the fields, and check the initial selection."""
+        self.page_data = self.histogram_data
+        self._page_field = None
+        self._series = None
+        if self.field is not None:
+            self.page_data, self._page_field = read_values(
+                self.field, context.metadata, "field"
+            )
+        if self.color_by is not None:
+            values, _ = read_values(self.color_by, context.metadata, "color_by")
+            self._series = split_by_category(values, self.color_mapping)
+        if self.histogram_initial_selection is not None:
+            if self.page_data is None:
+                raise ValueError("histogram_initial_selection needs a field or data")
+            self._check_selection()
+
+    def _check_selection(self):
+        selection = list(self.histogram_initial_selection)
+        data = pd.Series(self.page_data)
+        if is_bool_dtype(data.dtype) or not (
+            is_numeric_dtype(data.dtype) or is_datetime64_any_dtype(data.dtype)
+        ):
+            unknown = set(map(str, selection)) - {"Other", *map(str, data.unique())}
+            if unknown:
+                raise ValueError(
+                    "histogram_initial_selection has unknown categories: "
+                    + ", ".join(sorted(unknown))
+                )
+        elif len(selection) != 2 or not selection[0] <= selection[1]:
+            raise ValueError(
+                "histogram_initial_selection must be (start, end) with "
+                f"start <= end, got {self.histogram_initial_selection!r}"
+            )
 
     @property
     def html(self):
@@ -1023,80 +1246,70 @@ class HistogramWidget(WidgetBase):
 
     @property
     def resize_javascript(self):
-        # Not supported yet (see __init__), even if enabled later through a
-        # layout config.
+        # The histogram attaches the resize handle itself, to redraw its chart.
         return ""
 
     @property
     def javascript(self):
         """Generate JS to instantiate D3Histogram with data."""
         container_id = self.get_container_id()
-        widget_id = self.widget_id
+        field = self._page_field
+        options = {
+            "chartContainerId": container_id,
+            "chartWidth": self.histogram_width,
+            "chartHeight": self.histogram_height,
+            "title": self.histogram_title
+            or (html.escape(field.label) if field is not None else ""),
+            "binDefaultFillColor": self.histogram_bin_fill_color,
+            "binSelectedFillColor": self.histogram_bin_selected_fill_color,
+            "binUnselectedFillColor": self.histogram_bin_unselected_fill_color,
+            "binContextFillColor": self.histogram_bin_context_fill_color,
+            "logScale": self.histogram_log_scale,
+            "percent": self.histogram_percent,
+            "tickFormat": self.histogram_tick_format
+            or (field.format if field is not None else None),
+            "resizable": self.resizable,
+            "enableClickPersistence": self.histogram_enable_click_persistence,
+        }
         # What is not given comes from the widget theme
-        bin_colors = "".join(
-            f"            {option}: {json.dumps(color)},\n"
-            for option, color in [
-                ("binDefaultFillColor", self.histogram_bin_fill_color),
-                ("binSelectedFillColor", self.histogram_bin_selected_fill_color),
-                ("binUnselectedFillColor", self.histogram_bin_unselected_fill_color),
-                ("binContextFillColor", self.histogram_bin_context_fill_color),
+        options = {name: value for name, value in options.items() if value is not None}
+        selection = self.histogram_initial_selection
+        if selection is not None:
+            selection = [
+                value.isoformat() if hasattr(value, "isoformat") else value
+                for value in (
+                    [pd.Timestamp(value) for value in selection]
+                    if is_datetime64_any_dtype(pd.Series(self.page_data).dtype)
+                    else pd.Series(selection).tolist()
+                )
             ]
-            if color is not None
-        )
         return f"""
 (function() {{
-    const container = document.querySelector('#{container_id}');
+    const container = document.getElementById({json.dumps(container_id)});
     if (!container) return;
-        
-    function setup() {{
-        // Get data for THIS widget instance
-        const histData = window.widgetHistogramData?.['{widget_id}'];
-        if (!histData) {{
-            console.warn('No histogram data for widget {widget_id}');
-            return;
-        }}
-        
-        if (!window.datamap) {{
-            console.warn('DataMap not available for histogram');
-            return;
-        }}
-        
-        // Selection callback for histogram interaction
-        const chartSelectionCallback = chartSelectedIndices => {{
-            if (chartSelectedIndices === null) {{
-                window.datamap.removeSelection('{container_id}');
+
+    const widgetId = {json.dumps(self.widget_id)};
+    const data = window.widgetHistogramData?.[widgetId];
+    if (!data) {{
+        console.warn(`No histogram data for widget ${{widgetId}}`);
+        return;
+    }}
+    const histogram = D3Histogram.create({{
+        {_js_options(options)}data,
+        chartSelectionCallback: indices => {{
+            if (indices === null) {{
+                window.datamap.removeSelection(container.id);
             }} else {{
-                window.datamap.addSelection(chartSelectedIndices, '{container_id}', {{ mode: 'replace' }});
+                window.datamap.addSelection(indices, container.id, {{ mode: 'replace' }});
             }}
-        }};
-        
-        // Use D3Histogram factory method with proper parameters
-        const histogram = D3Histogram.create({{
-            data: histData,
-            chartContainerId: '{container_id}',
-            chartWidth: {self.histogram_width},
-            chartHeight: {self.histogram_height},
-            title: {json.dumps(self.histogram_title)},
-            binCount: {self.histogram_bin_count},
-{bin_colors}            logScale: {str(self.histogram_log_scale).lower()},
-            enableClickPersistence: {str(self.histogram_enable_click_persistence).lower()},
-            chartSelectionCallback: chartSelectionCallback,
-        }});
-        
-        if (histogram) {{
-            window.datamap.connectHistogram(histogram);
-            
-            // Store reference
-            window.datamap.widgets = window.datamap.widgets || {{}};
-            window.datamap.widgets['{widget_id}'] = histogram;
-        }}
-    }}
-        
-    if (window.datamap) {{
-        setup();
-    }} else {{
-        document.addEventListener('datamapDataLoaded', setup);
-    }}
+        }},
+    }});
+    if (!histogram) return;
+    window.datamap.connectHistogram(histogram);
+    window.datamap.widgets = window.datamap.widgets || {{}};
+    window.datamap.widgets[widgetId] = histogram;
+    const selection = {_to_js(selection)};
+    if (selection) window.datamap.loaded.then(() => histogram.setSelection(selection));
 }})();
 """
 
@@ -1106,8 +1319,31 @@ class ColormapSelectorWidget(WidgetBase):
 
     Parameters
     ----------
+    colormaps : dict, optional
+        The values to colour the points by, by the name to show for them.
+        Default colormaps are chosen from the type of the values.
+
     colormap_metadata : list of dict, optional
-        Metadata for available colormaps. Default is None.
+        Metadata for available colormaps, as for
+        :func:`~datamapplot.create_interactive_plot`. Default is None.
+
+    colormap_rawdata : list of array-like, optional
+        The values for each item of ``colormap_metadata``. Default is None.
+
+    cluster_layer_colormaps : bool, optional
+        Whether to add a colormap for each layer of labels. Default is None.
+
+    fields : list or dict, optional
+        Metadata columns to colour the points by, in addition to any of the
+        above: names of columns of ``extra_point_data``, or
+        :class:`~datamapplot.Field` objects. In a dictionary, the values are the
+        name of a colormap, or for categories a dictionary with the colour of
+        each: ``{"year": "viridis", "kind": {"book": "red", "paper": "blue"}}``.
+        Default is None.
+
+    initial_colormap : str or None, optional
+        The field, or the name shown, of the colormap to use when the plot
+        opens. Default is None (the colours of the clusters).
 
     **kwargs
         Additional keyword arguments passed to WidgetBase
@@ -1122,6 +1358,8 @@ class ColormapSelectorWidget(WidgetBase):
         colormap_metadata=None,
         colormap_rawdata=None,
         cluster_layer_colormaps=None,
+        fields=None,
+        initial_colormap=None,
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "colormap-selector")
@@ -1133,6 +1371,108 @@ class ColormapSelectorWidget(WidgetBase):
         self.colormap_metadata = colormap_metadata
         self.colormap_rawdata = colormap_rawdata
         self.cluster_layer_colormaps = cluster_layer_colormaps
+        if fields is not None and not isinstance(fields, dict):
+            fields = [fields] if isinstance(fields, (str, Field)) else fields
+            fields = {field: None for field in fields}
+        self.fields = fields or {}
+        self.initial_colormap = initial_colormap
+        # The colormaps of the plot being rendered, with their colours
+        self.page_colormaps = None
+        self._initial_field = None
+
+    def colormap_arguments(self, metadata):
+        """The colormaps to prepare, with those of ``fields`` added.
+
+        Parameters
+        ----------
+        metadata : pd.DataFrame
+            The point metadata.
+
+        Returns
+        -------
+        tuple
+            Raw data, metadata and colormaps; see
+            :func:`~datamapplot.create_interactive_plot`.
+        """
+        from datamapplot.interactive_helpers import default_colormap_options
+
+        given = (self.colormap_rawdata, self.colormap_metadata, self.colormaps)
+        if not self.fields:
+            return given
+
+        columns, options = {}, {}
+        for item, colors in self.fields.items():
+            values, field = read_values(item, metadata, "fields")
+            if field.kind == "text":
+                raise ValueError(
+                    f"Cannot colour by the text in {field.name!r}. If its values are "
+                    f'categories, use Field({field.name!r}, kind="category").'
+                )
+            if field.label in columns or field.label in (self.colormaps or {}):
+                raise ValueError(f"There are two colormaps with the name {field.label!r}")
+            if field.kind == "category":
+                values = values.astype(object).map(str, na_action="ignore")
+                values = values.where(values.notna(), None).to_numpy(dtype=object)
+            elif field.kind == "date":
+                if isinstance(values.dtype, pd.DatetimeTZDtype):
+                    values = values.dt.tz_localize(None)
+                values = values.to_numpy()
+            else:
+                values = values.to_numpy(dtype=float, na_value=float("nan"))
+            columns[field.label] = values
+            options[field.label] = {"metadata_field": field.name, "format": field.format}
+            if isinstance(colors, dict):
+                colors = {str(name): color for name, color in colors.items()}
+                missing = {value for value in values if value is not None} - set(colors)
+                if missing:
+                    raise ValueError(
+                        f"No colour is given for these values of {field.name!r}: "
+                        + ", ".join(sorted(missing)[:10])
+                    )
+                options[field.label]["color_mapping"] = colors
+            elif colors is not None:
+                options[field.label]["cmap"] = colors
+
+        def without_missing(values):
+            values = pd.Series(values)
+            return values[values.notna()].to_numpy()
+
+        rawdata = list(self.colormap_rawdata or [])
+        page_metadata = list(self.colormap_metadata or [])
+        named = {}
+        if self.colormap_rawdata is None and self.colormaps:
+            named = dict(self.colormaps)
+        defaults = default_colormap_options(
+            {name: without_missing(values) for name, values in {**named, **columns}.items()}
+        )
+        used = {item["field"] for item in page_metadata}
+        for default in defaults:
+            description = default["description"]
+            default.update(options.get(description, {}))
+            if "color_mapping" in default:
+                default.pop("cmap")
+            while default["field"] in used:
+                default["field"] += "_"
+            used.add(default["field"])
+            rawdata.append(named.get(description, columns.get(description)))
+            page_metadata.append(default)
+        return rawdata, page_metadata, None
+
+    def prepare(self, context):
+        """Check that there is such an initial colormap."""
+        self._initial_field = None
+        if self.initial_colormap is None:
+            return
+        colormaps = self.page_colormaps or []
+        for colormap in colormaps:
+            names = [colormap.get(k) for k in ("metadataField", "description", "field")]
+            if self.initial_colormap in names:
+                self._initial_field = colormap["field"]
+                return
+        raise ValueError(
+            f"There is no colormap {self.initial_colormap!r}. Available colormaps: "
+            + (", ".join(str(c["description"]) for c in colormaps) or "none")
+        )
 
     @property
     def html(self):
@@ -1179,8 +1519,13 @@ class ColormapSelectorWidget(WidgetBase):
             legendContainer,
             window.datamap,
             undefined,
-            {json.dumps(self.instance_suffix)}
+            {json.dumps(self.instance_suffix)},
+            window.datamap.legendOptions
         );
+        const initialField = {_to_js(self._initial_field)};
+        if (initialField !== null) {{
+            selector.handleColorMapSelection(colorMaps.find(c => c.field === initialField));
+        }}
         
         // Store reference
         window.datamap.colorSelector = selector;
@@ -1200,8 +1545,31 @@ class ColormapSelectorWidget(WidgetBase):
 class LegendWidget(WidgetBase):
     """Widget for displaying color legend.
 
+    Shows the legend of the colormap chosen in a :class:`ColormapSelectorWidget`.
+    Clicking on the colour of a category selects its points.
+
     Parameters
     ----------
+    legend_title : str or bool or None, optional
+        A heading for the legend; ``True`` for the name of the colormap. Default
+        is None (no heading).
+
+    max_items : int or None, optional
+        The number of categories to list. This also shows a legend for
+        colormaps with more than 20 categories, which have none otherwise.
+        Default is None.
+
+    sort_by : str or None, optional
+        The order of the categories: "count" for the largest first, or "name".
+        Default is None (the order of the colormap).
+
+    show_counts : bool, optional
+        Whether to show the number of points in each category. Default is False.
+
+    range_selection : bool, optional
+        Whether dragging along the colorbar of numbers or dates selects the
+        points with these values. Default is False.
+
     **kwargs
         Additional keyword arguments passed to WidgetBase
     """
@@ -1209,11 +1577,25 @@ class LegendWidget(WidgetBase):
     dependencies = ["js:colormap_selector"]
 
     @cfg.complete(unconfigurable={"self"})
-    def __init__(self, **kwargs):
+    def __init__(
+        self,
+        legend_title=None,
+        max_items=None,
+        sort_by=None,
+        show_counts=False,
+        range_selection=False,
+        **kwargs,
+    ):
         kwargs.setdefault("widget_id", "legend")
         kwargs.setdefault("location", "top-right")
         kwargs.setdefault("order", 0)
         super().__init__(**kwargs)
+
+        self.legend_title = legend_title
+        self.max_items = max_items
+        self.sort_by = _check_choice("sort_by", sort_by, [None, "count", "name"])
+        self.show_counts = show_counts
+        self.range_selection = range_selection
 
     @property
     def html(self):
@@ -1222,6 +1604,13 @@ class LegendWidget(WidgetBase):
     @property
     def javascript(self):
         """Register legend container with DataMap."""
+        options = {
+            "title": self.legend_title,
+            "maxItems": self.max_items,
+            "sortBy": self.sort_by,
+            "showCounts": self.show_counts,
+            "rangeSelection": self.range_selection,
+        }
         container_id = self.get_container_id()
         widget_id = self.widget_id
 
@@ -1235,6 +1624,7 @@ class LegendWidget(WidgetBase):
         
         // Register container with datamap for dynamic updates
         window.datamap.legendContainer = container;
+        window.datamap.legendOptions = {_to_js(options)};
         
         // Initial setup if colormap already set
         if (window.datamap.currentColormap && window.datamap.updateLegend) {{
@@ -1270,6 +1660,13 @@ class LogoWidget(WidgetBase):
     logo_width : int, optional
         Width of the logo in pixels. Default is 256.
 
+    link : str or None, optional
+        A web address to open, in a new tab, by clicking on the logo. Default is
+        None.
+
+    alt : str, optional
+        A description of the logo, for people who cannot see it. Default is "".
+
     **kwargs
         Additional keyword arguments passed to WidgetBase
     """
@@ -1277,7 +1674,7 @@ class LogoWidget(WidgetBase):
     dependencies = []  # Pure HTML widget
 
     @cfg.complete(unconfigurable={"self"})
-    def __init__(self, logo, logo_width=256, **kwargs):
+    def __init__(self, logo, logo_width=256, link=None, alt="", **kwargs):
         kwargs.setdefault("widget_id", "logo")
         kwargs.setdefault("location", "bottom-right")
         kwargs.setdefault("order", 0)
@@ -1285,12 +1682,17 @@ class LogoWidget(WidgetBase):
 
         self.logo = logo
         self.logo_width = logo_width
+        self.link = link
+        self.alt = alt
 
     @property
     def html(self):
+        image = f'<img src="{self.logo}" alt="{html.escape(self.alt)}" style="width:{self.logo_width}px" />'
+        if self.link:
+            image = f'<a href="{html.escape(self.link)}" target="_blank" rel="noopener">{image}</a>'
         return f"""
 <div id="{self.get_container_id()}" class="container-box stack-box">
-  <img src="{self.logo}" style="width:{self.logo_width}px" />
+  {image}
 </div>
 """
 
@@ -1330,6 +1732,21 @@ class SelectionControlWidget(WidgetBase):
     max_groups : int, optional
         Maximum number of selection groups allowed. Default is 10.
 
+    groups : dict, optional
+        Groups to start with, by name. Each is an array of the indices of its
+        points, or a boolean mask with a value for each point. Default is None.
+
+    group_colors : dict, optional
+        The colour shown for each group, by name. By default, colours are chosen.
+
+    modes : list of str, optional
+        The modes to offer, of "replace", "add", "subtract" and "intersect".
+        Default is None (all).
+
+    default_mode : str, optional
+        The mode at first. Default is "replace", or the first one of ``modes``
+        if that is not among them.
+
     **kwargs
         Additional keyword arguments passed to WidgetBase
     """
@@ -1343,6 +1760,10 @@ class SelectionControlWidget(WidgetBase):
         show_groups=True,
         show_clear=True,
         max_groups=10,
+        groups=None,
+        group_colors=None,
+        modes=None,
+        default_mode=None,
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "selection-control")
@@ -1354,6 +1775,37 @@ class SelectionControlWidget(WidgetBase):
         self.show_groups = show_groups
         self.show_clear = show_clear
         self.max_groups = max_groups
+        self.groups = groups or {}
+        self.group_colors = group_colors or {}
+        unknown = [name for name in self.group_colors if name not in self.groups]
+        if unknown:
+            raise ValueError(f"group_colors has no such groups: {unknown}")
+        all_modes = ["replace", "add", "subtract", "intersect"]
+        self.modes = all_modes if modes is None else list(modes)
+        for mode in self.modes:
+            _check_choice("mode", mode, all_modes)
+        if default_mode is None and self.modes and "replace" not in self.modes:
+            default_mode = self.modes[0]
+        if default_mode is not None:
+            _check_choice("default_mode", default_mode, self.modes)
+        self.default_mode = default_mode
+
+    def prepare(self, context):
+        """Send the points of the groups to the page."""
+        if not self.groups:
+            return None
+        return {
+            "groups": [
+                {
+                    "name": str(name),
+                    "indices": _point_indices(
+                        members, context.n_points, f"group {name!r}"
+                    ),
+                    "color": self.group_colors.get(name),
+                }
+                for name, members in self.groups.items()
+            ]
+        }
 
     @property
     def html(self):
@@ -1362,42 +1814,24 @@ class SelectionControlWidget(WidgetBase):
     @property
     def javascript(self):
         """Generate JS to instantiate SelectionControl."""
-        container_id = self.get_container_id()
-        widget_id = self.widget_id
-
+        options = {
+            "showModes": self.show_modes,
+            "showGroups": self.show_groups,
+            "showClear": self.show_clear,
+            "maxGroups": self.max_groups,
+            "modes": self.modes,
+            "defaultMode": self.default_mode,
+            "idSuffix": self.instance_suffix,
+        }
         return f"""
 (function() {{
-    const container = document.querySelector('#{container_id}');
+    const container = document.getElementById({json.dumps(self.get_container_id())});
     if (!container) return;
-    
-    function setup() {{
-        if (!window.datamap) {{
-            console.warn('DataMap not available for selection control');
-            return;
-        }}
-        
-        const selectionControl = new SelectionControl(
-            container,
-            window.datamap,
-            {{
-                showModes: {str(self.show_modes).lower()},
-                showGroups: {str(self.show_groups).lower()},
-                showClear: {str(self.show_clear).lower()},
-                maxGroups: {self.max_groups},
-                idSuffix: {json.dumps(self.instance_suffix)}
-            }}
-        );
-        
-        // Store reference
-        window.datamap.widgets = window.datamap.widgets || {{}};
-        window.datamap.widgets['{widget_id}'] = selectionControl;
-    }}
-    
-    if (window.datamap) {{
-        setup();
-    }} else {{
-        document.addEventListener('datamapDataLoaded', setup);
-    }}
+    const widgetId = {json.dumps(self.widget_id)};
+    window.datamap.widgets = window.datamap.widgets || {{}};
+    window.datamap.widgets[widgetId] = new SelectionControl(container, window.datamap, {{
+        {_js_options(options)}...window.widgetData?.widgets?.[widgetId],
+    }});
 }})();
 """
 
@@ -1410,19 +1844,25 @@ class LayerToggleWidget(WidgetBase):
 
     Parameters
     ----------
-    layers : list of dict, optional
-        List of layer configurations. Each dict should have:
-        - 'id': str - Layer identifier: 'imageLayer', 'densityOverviewLayer',
-          'edgeLayer', 'dataPointLayer', 'hexagonLayer', 'labelLayer' or
-          'boundaryLayer'
-        - 'label': str - Display name for the layer
+    layers : list or dict, optional
+        The layers to list, in this order: 'background', 'density_overview',
+        'edges', 'points', 'density_heatmap', 'labels' or 'boundaries'. A
+        dictionary gives the name to show for each: ``{"points": "Papers"}``.
+        Items of a list may also be dictionaries, with:
+        - 'id': str - One of the names above, or the id of the layer in
+          JavaScript, e.g. 'dataPointLayer'
+        - 'label': str, optional - Display name for the layer
         - 'visible': bool, optional - Initial visibility
         - 'opacity': float, optional - Initial opacity (0.0-1.0)
+        - 'show_opacity': bool, optional - Whether it has an opacity slider
         Visibility and opacity stay as they are in the plot if not given.
         Default: all layers that the plot has.
 
     show_opacity : bool, optional
         Whether to show opacity sliders. Default is True.
+
+    heading : str, optional
+        The heading of the panel; "" for none. Default is "Map Layers".
 
     **kwargs
         Additional keyword arguments passed to WidgetBase
@@ -1430,11 +1870,37 @@ class LayerToggleWidget(WidgetBase):
 
     dependencies = ["js:layer_toggle", "css:layer_toggle"]
 
+    # The names of the layers: (id in JavaScript, name to show)
+    LAYERS = {
+        "background": ("imageLayer", "Background"),
+        "density_overview": ("densityOverviewLayer", "Density Overview"),
+        "edges": ("edgeLayer", "Edges"),
+        "points": ("dataPointLayer", "Points"),
+        "density_heatmap": ("hexagonLayer", "Density Heatmap"),
+        "labels": ("labelLayer", "Labels"),
+        "boundaries": ("boundaryLayer", "Cluster Boundaries"),
+    }
+
+    @classmethod
+    def _read_layer(cls, layer):
+        layer = {"id": layer} if isinstance(layer, str) else dict(layer)
+        names = dict(cls.LAYERS.values())
+        layer_id, label = cls.LAYERS.get(
+            layer["id"], (layer["id"], names.get(layer["id"]))
+        )
+        if layer_id not in names:
+            raise ValueError(
+                f"There is no layer {layer['id']!r}. Must be one of: "
+                + ", ".join(cls.LAYERS)
+            )
+        return {**layer, "id": layer_id, "label": layer.get("label", label)}
+
     @cfg.complete(unconfigurable={"self"})
     def __init__(
         self,
         layers=None,
         show_opacity=True,
+        heading="Map Layers",
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "layer-toggle")
@@ -1445,19 +1911,14 @@ class LayerToggleWidget(WidgetBase):
         # The default list names every layer a plot may have; only layers the
         # user asked for are worth a warning when missing.
         self.warn_missing_layers = layers is not None
-        self.layers = layers or [
-            {"id": layer_id, "label": label}
-            for layer_id, label in [
-                ("imageLayer", "Background"),
-                ("densityOverviewLayer", "Density Overview"),
-                ("edgeLayer", "Edges"),
-                ("dataPointLayer", "Points"),
-                ("hexagonLayer", "Density Heatmap"),
-                ("labelLayer", "Labels"),
-                ("boundaryLayer", "Cluster Boundaries"),
-            ]
+        if isinstance(layers, dict):
+            layers = [{"id": name, "label": label} for name, label in layers.items()]
+        self._page_layers = [
+            self._read_layer(layer) for layer in layers or self.LAYERS
         ]
+        self.layers = layers or self._page_layers
         self.show_opacity = show_opacity
+        self.heading = heading
 
     @property
     def html(self):
@@ -1484,8 +1945,9 @@ class LayerToggleWidget(WidgetBase):
             container,
             window.datamap,
             {{
-                layers: {json.dumps(self.layers)},
+                layers: {_to_js(self._page_layers)},
                 showOpacity: {str(self.show_opacity).lower()},
+                heading: {_to_js(self.heading)},
                 warnMissing: {str(self.warn_missing_layers).lower()},
                 idSuffix: {json.dumps(self.instance_suffix)}
             }}
@@ -1540,6 +2002,17 @@ class MiniMapWidget(WidgetBase):
     point_size : int, optional
         Size of data points in pixels. Default is 2.
 
+    use_map_colors : bool, optional
+        Draw the points in their colours on the map, also after choosing another
+        colormap, instead of in ``point_color``. Default is False.
+
+    highlight_selection : bool, optional
+        Whether to make the selected points stand out. Default is False.
+
+    max_points : int or None, optional
+        Draw at most this many points, spread evenly over the data, which is
+        faster for large plots. Default is None (all).
+
     **kwargs
         Additional keyword arguments passed to WidgetBase, e.g.
         ``resizable=True`` to let the user resize the minimap.
@@ -1558,6 +2031,9 @@ class MiniMapWidget(WidgetBase):
         background_color=None,
         point_color=None,
         point_size=2,
+        use_map_colors=False,
+        highlight_selection=False,
+        max_points=None,
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "minimap")
@@ -1573,6 +2049,11 @@ class MiniMapWidget(WidgetBase):
         self.background_color = background_color
         self.point_color = point_color
         self.point_size = point_size
+        self.use_map_colors = use_map_colors
+        self.highlight_selection = highlight_selection
+        if max_points is not None and max_points < 1:
+            raise ValueError(f"max_points must be at least 1, got {max_points!r}")
+        self.max_points = max_points
 
     @property
     def html(self):
@@ -1612,6 +2093,9 @@ class MiniMapWidget(WidgetBase):
                 backgroundColor: {json.dumps(self.background_color)},
                 pointColor: {json.dumps(self.point_color)},
                 pointSize: {self.point_size},
+                mapColors: {json.dumps(self.use_map_colors)},
+                highlightSelection: {json.dumps(self.highlight_selection)},
+                maxPoints: {json.dumps(self.max_points)},
                 mirrorY: {str("bottom" in self.location and "drawer" not in self.location).lower()},
                 resizable: {str(self.resizable).lower()},
             }}
@@ -1673,6 +2157,25 @@ class RESTSearchWidget(WidgetBase):
     timeout_ms : int, optional (default: 10000)
         Request timeout in milliseconds
 
+    result_template : str, optional
+        List the results below the search box, as this text with the fields of
+        each result filled in: ``"{title} ({year})"``. Dots reach values inside
+        of others: ``"{author.name}"``. Clicking on one zooms to its point.
+        Default is None (no list).
+
+    max_listed : int, optional (default: 20)
+        The number of results to list
+
+    no_results_text : str, optional
+        What to say if there are no results. Default is "No results found".
+
+    error_text : str, optional
+        What to say if a request fails, where ``{error}`` stands for the reason.
+        Default is "Search failed: {error}".
+
+    zoom_to_results : bool, optional (default: False)
+        Whether to move the map to the results
+
     **kwargs
         Additional keyword arguments passed to WidgetBase
     """
@@ -1693,6 +2196,11 @@ class RESTSearchWidget(WidgetBase):
         placeholder="Search...",
         show_result_count=True,
         timeout_ms=10000,
+        result_template=None,
+        max_listed=20,
+        no_results_text="No results found",
+        error_text="Search failed: {error}",
+        zoom_to_results=False,
         **kwargs,
     ):
         kwargs.setdefault("widget_id", "rest-search")
@@ -1711,6 +2219,11 @@ class RESTSearchWidget(WidgetBase):
         self.placeholder = placeholder
         self.show_result_count = show_result_count
         self.timeout_ms = timeout_ms
+        self.result_template = result_template
+        self.max_listed = max_listed
+        self.no_results_text = no_results_text
+        self.error_text = error_text
+        self.zoom_to_results = zoom_to_results
 
         # Validate HTTP method
         if self.http_method not in ["GET", "POST"]:
@@ -1733,7 +2246,7 @@ class RESTSearchWidget(WidgetBase):
         return f"""
 (function() {{
     const containerId = '{container_id}';
-    const config = {json.dumps(config)};
+    const config = {_to_js(config)};
     
     function setup() {{
         if (!window.datamap) {{
@@ -1770,6 +2283,11 @@ class RESTSearchWidget(WidgetBase):
             "placeholder": self.placeholder,
             "show_result_count": self.show_result_count,
             "timeout_ms": self.timeout_ms,
+            "result_template": self.result_template,
+            "max_listed": self.max_listed,
+            "no_results_text": self.no_results_text,
+            "error_text": self.error_text,
+            "zoom_to_results": self.zoom_to_results,
         }
 
 

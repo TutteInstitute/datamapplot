@@ -12,8 +12,15 @@ class SelectionControl {
             showGroups: options.showGroups !== undefined ? options.showGroups : true,
             showClear: options.showClear !== undefined ? options.showClear : true,
             maxGroups: options.maxGroups || 10,
+            modes: options.modes || ['replace', 'add', 'subtract', 'intersect'],
         };
         this.idSuffix = options.idSuffix || '';
+        if (options.defaultMode) this.selectionManager.setSelectionMode(options.defaultMode);
+        this.groupColors = new Map();
+        for (const { name, indices, color } of options.groups || []) {
+            this.selectionManager.selectionGroups.set(name, new Set(indices));
+            if (color) this.groupColors.set(name, color);
+        }
 
         this.render();
         this.attachEventListeners();
@@ -44,7 +51,7 @@ class SelectionControl {
                 { id: 'add', label: 'Add' },
                 { id: 'subtract', label: 'Remove' },
                 { id: 'intersect', label: 'Intersect' }
-            ];
+            ].filter(({ id }) => this.options.modes.includes(id));
             const current = this.selectionManager.getSelectionMode();
             const section = document.createElement('div');
             section.className = 'dmp-section';
@@ -93,7 +100,7 @@ class SelectionControl {
             row.className = 'dmp-row selection-group-item';
             row.classList.toggle('active', this.selectionManager.activeGroup === groupName);
             row.innerHTML = `
-                <span class="dmp-swatch" style="background-color: ${colors[index % colors.length]}"></span>
+                <span class="dmp-swatch" style="background-color: ${escapeHtml(this.groupColors.get(groupName) || colors[index % colors.length])}"></span>
                 <span class="dmp-grow group-label"></span>
                 <span class="dmp-muted">${this.selectionManager.getGroupIndices(groupName).size}</span>
                 <button class="dmp-button load-button" title="Load this selection group">Load</button>
@@ -113,9 +120,7 @@ class SelectionControl {
                     const mode = button.dataset.mode;
                     this.selectionManager.setSelectionMode(mode);
 
-                    // Update active state
-                    modeButtons.forEach(btn => btn.classList.remove('active'));
-                    button.classList.add('active');
+                    this.updateModeButtons();
                 });
             });
         }
@@ -167,6 +172,44 @@ class SelectionControl {
                 });
             }
         }
+    }
+
+    updateModeButtons() {
+        const mode = this.selectionManager.getSelectionMode();
+        this.container.querySelectorAll('.selection-mode-button').forEach(button => {
+            button.classList.toggle('active', button.dataset.mode === mode);
+        });
+    }
+
+    /** The mode, the groups with their points, and the group in use. */
+    getState() {
+        const { selectionManager } = this;
+        return {
+            mode: selectionManager.getSelectionMode(),
+            groups: Object.fromEntries(selectionManager.getSelectionGroups().map(
+                name => [name, [...selectionManager.getGroupIndices(name)]]
+            )),
+            activeGroup: selectionManager.activeGroup,
+        };
+    }
+
+    setState({ mode, groups, activeGroup = null } = {}) {
+        const { selectionManager } = this;
+        if (mode) selectionManager.setSelectionMode(mode);
+        this.updateModeButtons();
+        if (groups) {
+            selectionManager.selectionGroups = new Map(
+                Object.entries(groups).map(([name, indices]) => [name, new Set(indices)])
+            );
+        }
+        const previous = selectionManager.activeGroup;
+        if (activeGroup) {
+            this.loadGroup(activeGroup);
+        } else if (previous !== null) {
+            selectionManager.activeGroup = null;
+            this.datamap.removeSelection(`group-${previous}`);
+        }
+        this.renderGroupsList();
     }
 
     saveGroup() {
