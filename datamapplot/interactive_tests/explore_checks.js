@@ -68,6 +68,9 @@ window.widgetChecks = (({ tools }) => {
       same(selected(), dated(2), 'only 20');
       await clear();
 
+      same(values(more(), 'year'), '2000 – 2005', 'years have no comma');
+      same(values(more(), 'tiny'), '0 – 0.000005', 'small numbers have all digits');
+
       const days = filter().controls[1].field;
       same(days.n_steps, 155, 'a step for each day');
       await slide(filter(), 'added', 1, 31);

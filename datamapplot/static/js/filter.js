@@ -294,7 +294,12 @@ class FilterWidget {
         const endOf = (value) => toNumber(value) + (isDate && !value.includes('T') ? day - 1 : 0);
         const format = (value) => {
             if (field.format) return handlerTools.formatValue(value, field);
-            return isDate ? value.replace('T', ' ').replace(/:00$/, '') : value.toLocaleString();
+            if (isDate) return value.replace('T', ' ').replace(/:00$/, '');
+            // Numbers of four digits may be years: 2015, but 12,000
+            return value.toLocaleString(undefined, {
+                useGrouping: Math.abs(value) >= 10000,
+                maximumFractionDigits: Math.min(Math.max(field.decimals, 3), 20),
+            });
         };
 
         const shown = document.createElement('span');
