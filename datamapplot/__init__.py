@@ -42,6 +42,7 @@ from datamapplot.selection_handlers import (
     DataTable,
     ExportSelection,
     Statistics,
+    CompareSelection,
     Histogram,
 )
 from importlib.metadata import version, PackageNotFoundError
@@ -98,6 +99,7 @@ __all__ = [
     "DataTable",
     "ExportSelection",
     "Statistics",
+    "CompareSelection",
     "Histogram",
     # Offline mode
     "OfflineCacheError",

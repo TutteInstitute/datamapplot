@@ -47,6 +47,20 @@ window.widgetChecks = (({ tools }) => {
     points.reduce((sum, i) => sum + datamap.pointData[axis][i], 0) / points.length
   ));
 
+  const lasso = async (points) => {
+    datamap.addSelection(points, datamap.lassoSelectionItemId, { mode: 'replace' });
+    datamap.lassoSelector.runSelectionCallbacks();
+    await wait(250);
+  };
+  const comparison = () => $('#compare-selection-container');
+  const rows = () => [...comparison().querySelectorAll('tr')]
+    .map((row) => [...row.children].map(text).join(' '));
+  const compareWith = async (label) => {
+    const select = comparison().querySelector('select');
+    select.value = label;
+    select.dispatchEvent(new Event('change'));
+  };
+
   const checks = {
     'filters from Python apply when the plot opens': async () => {
       story().pause();
@@ -352,6 +366,75 @@ window.widgetChecks = (({ tools }) => {
       for (const label of filter().container.querySelectorAll('.dmp-grow')) {
         ok(label.clientWidth > 60, `width of ${text(label)}: ${label.clientWidth}`);
       }
+    },
+
+    'comparison shows what sets points apart': async () => {
+      await clear();
+      await lasso(cluster(5));
+      same(rows().slice(0, 1), ['Words Selected Nearby'], 'compared with the nearby points first');
+      await compareWith('All');
+      ok(text(comparison()).includes('100 points, and 500 to compare with'), 'number of points');
+      same(rows().slice(0, 1), ['Words Selected Others'], 'heading of the words');
+      same(rows().slice(1, 7).sort(), ['img', 'injected', 'onerror', 'src', 'true', 'window'].map((word) => `${word} 100% 0%`), 'words');
+      same(rows().slice(7), [
+        'Metadata Selected Others', 'Score (median) 50 20', 'Time (median) 2020-03-02 2020-03-01', 'Level: 2 100% 20%',
+      ], 'metadata');
+      const examples = [...comparison().querySelectorAll('.dmp-list .dmp-row')];
+      same(examples.length, 6, 'number of examples');
+      ok(examples.every((row) => /^Item \d+ about topic 5$/.test(text(row))), 'examples');
+      examples[0].click();
+      same(datamap._markedPoints.get('compare-selection'), [Number(text(examples[0]).split(' ')[1])], 'marked');
+      examples[0].click();
+      same(datamap._markedPoints.get('compare-selection'), [], 'no longer marked');
+      await clear();
+      await wait(200);
+      same(getComputedStyle(comparison()).display, 'none', 'hidden without a selection');
+    },
+
+    'comparison narrows the selection': async () => {
+      await lasso(cluster(3, 5));
+      await compareWith('All');
+      const row = (name) => [...comparison().querySelectorAll('tbody tr')].find((e) => text(e.firstChild) === name);
+      row('img').click();
+      same(selected(), cluster(5), 'points with a word');
+      same(row('img').querySelector('button').getAttribute('aria-pressed'), 'true', 'pressed');
+      row('Level: 0').click();
+      same(selected(), cluster(3), 'points of a category');
+      same(comparison().querySelectorAll('tr.active').length, 1, 'one at a time');
+      row('Level: 0').click();
+      same(selected(), cluster(3, 5), 'all of them again');
+      row('img').click();
+      await lasso(cluster(3));
+      same(selected(), cluster(3), 'not applied to the next selection');
+      row('Level: 0').click();
+      await type('#text-search', 'Item 1');
+      ok(!datamap.dataSelectionManager.hasItem('compare-selection'), 'not applied after a search');
+      await clear();
+    },
+
+    'comparison with groups, and without differences': async () => {
+      datamap.dataSelectionManager.selectionGroups.set('Mine', new Set(cluster(4)));
+      // Ten of each topic; the first points have no score
+      await lasso(where((i) => i >= 60 && i < 120));
+      await compareWith('All');
+      ok(text(comparison()).includes('Nothing clearly sets these points apart'), 'no difference');
+      const options = [...comparison().querySelectorAll('option')].map((e) => e.value);
+      same([options.length, options[3]], [4, 'Mine'], 'choices');
+      const next = comparison().querySelector('.dmp-section > .dmp-button');
+      same(text(next), `Compare with: ${options[2]}`, 'suggestion');
+      next.click();
+      ok(text(comparison()).includes('60 points, and 90 to compare with'), 'without the selected ones');
+      await compareWith('Mine');
+      ok(rows().includes('Words Selected Mine'), 'heading with the name of the group');
+      await lasso([0, 1, 2]);
+      ok(text(comparison()).includes('too few points'), 'too few points');
+      datamap.dataSelectionManager.selectionGroups.delete('Mine');
+      await lasso(cluster(1));
+      same(comparison().querySelector('select').value, 'Nearby', 'a deleted group is not used');
+      const other = text($('#compare-selection-2-container'));
+      ok(other.includes('100 points, and 5 to compare with'), 'own number of nearby points');
+      ok(!other.includes('Words'), 'no words');
+      await clear();
     },
 
     'text is not interpreted as HTML': async () => {
