@@ -1654,12 +1654,17 @@ const dataTableCallback = handlerTools.withMetaData(selectedPoints => {{
 {wrapper} .dataTables_length select,
 {wrapper} .dataTables_filter input {{
     margin: 0;
-    padding: 4px;
     border: var(--dmp-input-border);
     border-radius: var(--dmp-control-radius);
-    background: var(--dmp-input-background);
+    background-color: var(--dmp-input-background);
     color: var(--dmp-text-color);
     font-size: 1em;
+}}
+{wrapper} .dataTables_filter input {{
+    padding: 4px;
+}}
+{wrapper} .dataTables_length select {{
+    padding: 4px 1.8em 4px 4px;
 }}
 {wrapper} table.dataTable thead th {{
     border-bottom: var(--dmp-divider);
