@@ -707,6 +707,246 @@ def _quantize_palette(colors_rgba, max_colors=256, pinned_colors=None):
     return result
 
 
+def _density_canvas(bounds, resolution):
+    """Create a datashader canvas covering *bounds* at *resolution* pixels on
+    the longer axis."""
+    import datashader as ds
+
+    xmin, xmax, ymin, ymax = bounds
+    x_extent = xmax - xmin
+    y_extent = ymax - ymin
+
+    if x_extent >= y_extent:
+        plot_width = resolution
+        plot_height = max(1, int(resolution * y_extent / x_extent))
+    else:
+        plot_height = resolution
+        plot_width = max(1, int(resolution * x_extent / y_extent))
+
+    return ds.Canvas(
+        plot_width=plot_width,
+        plot_height=plot_height,
+        x_range=(xmin, xmax),
+        y_range=(ymin, ymax),
+    )
+
+
+def _density_tile_bounds(full_bounds, level, row, col):
+    """Bounds ``[xmin, xmax, ymin, ymax]`` of tile (*row*, *col*) at quadtree
+    *level* of *full_bounds*."""
+    xmin, xmax, ymin, ymax = full_bounds
+    n_grid = 2**level
+    x_step = (xmax - xmin) / n_grid
+    y_step = (ymax - ymin) / n_grid
+    return [
+        xmin + col * x_step,
+        xmin + (col + 1) * x_step,
+        ymin + row * y_step,
+        ymin + (row + 1) * y_step,
+    ]
+
+
+def _points_in_bounds(coords, bounds):
+    xmin, xmax, ymin, ymax = bounds
+    return (
+        (coords[:, 0] >= xmin)
+        & (coords[:, 0] <= xmax)
+        & (coords[:, 1] >= ymin)
+        & (coords[:, 1] <= ymax)
+    )
+
+
+def _rescaled_lower_span(discrete_levels, lower):
+    """Datashader's ``rescale_discrete_levels`` adjustment of the lower end of
+    an equalised span ``(lower, 1)`` when there are few distinct levels."""
+    m = -0.5 / 98.0
+    c = 1.5 - 2 * m
+    multiple = m * discrete_levels + c
+    if multiple > 1:
+        lower = max(1.0 - multiple * (1.0 - lower), 0.0)
+    return lower
+
+
+class _DensityCountNormalizer:
+    """Histogram-equalised alpha for per-pixel point counts, shared by every
+    tile of a quadtree level.
+
+    Shading each tile with ``how="eq_hist"`` equalises it against its own
+    histogram of pixel counts, so the same density gets a different alpha in
+    a sparse tile than in a dense neighbour, which shows as seams between
+    tiles. This builds the equalisation from the combined histogram of all
+    tiles in a level instead: the result is what datashader would produce for
+    a single canvas covering the whole level, cut into tiles.
+
+    Parameters
+    ----------
+    count_histogram : ndarray of int
+        ``count_histogram[c]`` is the number of pixels holding exactly ``c``
+        points; entry 0 is ignored.
+    min_alpha, alpha : int
+        Alpha range, as in :func:`datashader.transfer_functions.shade`.
+    rescale_discrete_levels : bool
+        Apply datashader's adjustment for a small number of distinct counts.
+    """
+
+    def __init__(
+        self, count_histogram, min_alpha=40, alpha=255, rescale_discrete_levels=True
+    ):
+        hist = np.asarray(count_histogram, dtype=np.float64).copy()
+        if hist.size == 0:
+            hist = np.zeros(1)
+        hist[0] = 0.0
+        lut = np.zeros(hist.size, dtype=np.uint8)
+        occupied = np.flatnonzero(hist)
+        if occupied.size > 0:
+            cdf = np.cumsum(hist) / hist.sum()
+            lower = cdf[occupied[0]]
+            if rescale_discrete_levels:
+                lower = _rescaled_lower_span(occupied.size, lower)
+            if lower < 1.0:
+                scaled = np.interp(cdf[occupied], [lower, 1.0], [min_alpha, alpha])
+            else:
+                # Only one distinct count: datashader maps it to full alpha.
+                scaled = np.full(occupied.size, alpha, dtype=np.float64)
+            lut[occupied] = scaled.astype(np.uint8)
+        self.lut = lut
+
+    def __call__(self, counts):
+        """Alpha (uint8) for an array of per-pixel point counts."""
+        counts = np.asarray(counts)
+        return self.lut[np.clip(counts, 0, self.lut.size - 1).astype(np.intp)]
+
+
+class _DensityValueNormalizer:
+    """Histogram equalisation of per-pixel mean values, shared by every tile
+    of a quadtree level (see :class:`_DensityCountNormalizer`).
+
+    An instance is passed to ``tf.shade`` as ``how`` together with
+    :attr:`span`; datashader subtracts ``span[0]`` before calling it.
+    """
+
+    def __init__(self, histogram, value_range):
+        lo, hi = value_range
+        n_bins = len(histogram)
+        edges = np.linspace(lo, hi, n_bins + 1)
+        centers = (edges[:-1] + edges[1:]) / 2 - lo
+        hist = np.asarray(histogram, dtype=np.float64)
+        keep = hist > 0
+        if not keep.any():
+            keep[:] = True
+            hist = np.ones(n_bins)
+        self.centers = centers[keep]
+        self.cdf = np.cumsum(hist[keep]) / hist[keep].sum()
+        self.span = (float(lo), float(hi))
+
+    def __call__(self, data, mask):
+        out = np.interp(data, self.centers, self.cdf)
+        return np.where(mask, np.nan, out)
+
+
+def _density_value_range(values):
+    """Finite (min, max) of *values*, widened if degenerate."""
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return (0.0, 1.0)
+    lo, hi = float(finite.min()), float(finite.max())
+    if hi <= lo:
+        hi = lo + 1.0
+    return (lo, hi)
+
+
+def _density_tile_statistics(
+    coords, bounds, resolution, values=None, value_range=None, n_bins=256 * 256
+):
+    """Per-pixel statistics of one tile, used to build a normaliser shared by
+    all the tiles of a level.
+
+    Without *values*, returns the histogram of non-zero per-pixel point
+    counts (``np.bincount``). With *values*, returns the histogram of the
+    per-pixel mean of *values* over *value_range* in *n_bins* bins.
+    """
+    import datashader as ds
+
+    canvas = _density_canvas(bounds, resolution)
+    if values is None:
+        df = pd.DataFrame({"x": coords[:, 0], "y": coords[:, 1]})
+        counts = canvas.points(df, "x", "y", agg=ds.count()).data.ravel()
+        return np.bincount(counts[counts > 0])
+
+    df = pd.DataFrame({"x": coords[:, 0], "y": coords[:, 1], "value": values})
+    means = canvas.points(df, "x", "y", agg=ds.mean("value")).data.ravel()
+    means = means[np.isfinite(means)]
+    hist, _ = np.histogram(means, bins=n_bins, range=value_range)
+    return hist
+
+
+def _add_histograms(a, b):
+    """Elementwise sum of two 1-D histograms of possibly different length."""
+    if a is None:
+        return np.asarray(b).copy()
+    if len(b) > len(a):
+        a, b = b, a
+    a = np.asarray(a).copy()
+    a[: len(b)] += b
+    return a
+
+
+def _block_sums(values, block):
+    """Sum an (H, W, ...) array over ``block`` x ``block`` cells, padding the
+    bottom and right edges with zeros."""
+    pad_h, pad_w = -values.shape[0] % block, -values.shape[1] % block
+    if pad_h or pad_w:
+        pad = ((0, pad_h), (0, pad_w)) + ((0, 0),) * (values.ndim - 2)
+        values = np.pad(values, pad)
+    shape = (values.shape[0] // block, block, values.shape[1] // block, block)
+    return values.reshape(shape + values.shape[2:]).sum(axis=(1, 3), dtype=np.uint64)
+
+
+def _fill_transparent_rgb(rgba, block=8):
+    """Give fully transparent pixels the colour of nearby drawn pixels.
+
+    Browsers filter textures (mipmaps, bilinear sampling) on unpremultiplied
+    RGBA, so the RGB stored in transparent pixels bleeds into the drawn ones
+    when a tile is shown smaller or larger than its native size.  A colour
+    that is constant per tile (such as the tile's mean colour) then tints
+    each tile differently and shows up as seams between tiles.
+
+    Each *block* x *block* cell of transparent pixels instead takes the mean
+    colour of the drawn pixels in the smallest enclosing cell (block, 2 *
+    block, 4 * block, ...) that has any.  Constant cells keep the PNGs
+    compressible.
+
+    Parameters
+    ----------
+    rgba : ndarray of shape (H, W, 4), dtype uint8
+        Modified in place.
+    block : int
+        Size of the smallest cell, in pixels.
+    """
+    drawn = rgba[..., 3] > 0
+    if not drawn.any() or drawn.all():
+        return rgba
+    colour = np.where(drawn[..., None], rgba[..., :3], 0)
+    weight = _block_sums(drawn, block)
+    colour_sum = _block_sums(colour, block)
+    levels = [(colour_sum, weight)]
+    while max(weight.shape) > 1:
+        colour_sum, weight = _block_sums(colour_sum, 2), _block_sums(weight, 2)
+        levels.append((colour_sum, weight))
+    # Coarse to fine: keep a cell's own mean wherever it has drawn pixels.
+    fill = levels[-1][0] / np.maximum(levels[-1][1], 1)[..., None]
+    for colour_sum, weight in levels[-2::-1]:
+        fill = np.repeat(np.repeat(fill, 2, axis=0), 2, axis=1)
+        fill = fill[: weight.shape[0], : weight.shape[1]]
+        has = weight > 0
+        fill[has] = colour_sum[has] / weight[has][:, None]
+    fill = fill.astype(np.uint8)
+    full = np.repeat(np.repeat(fill, block, axis=0), block, axis=1)
+    full = full[: drawn.shape[0], : drawn.shape[1]]
+    np.copyto(rgba[..., :3], full, where=~drawn[..., None])
+    return rgba
+
+
 def render_density_overview_image(
     coords,
     colors_rgba,
@@ -714,8 +954,10 @@ def render_density_overview_image(
     resolution=2048,
     cmap_name=None,
     values=None,
-    max_colors=64,
+    max_colors=None,
     pinned_colors=None,
+    count_normalizer=None,
+    value_normalizer=None,
 ):
     """Render a datashader overview image from point coordinates and RGBA colors.
 
@@ -736,19 +978,29 @@ def render_density_overview_image(
 
     cmap_name : str or None, optional
         Matplotlib colormap name.  When given together with *values*, uses a
-        memory-efficient ``ds.mean()`` aggregation instead of ``count_cat``.
+        ``ds.mean()`` aggregation of *values* instead of averaging point colours.
 
     values : ndarray of shape (N,) or None, optional
         Pre-normalised 0-1 float values for the continuous colormap path.
 
-    max_colors : int, optional
-        Maximum number of distinct colours to keep in the categorical
-        ``count_cat`` path.  Palettes with more unique colours are quantised
-        via MiniBatchKMeans.  Default 256.
+    max_colors : int or None, optional
+        If given, quantise the point colours to at most this many distinct
+        colours (MiniBatchKMeans) before rendering.  Default ``None``: the
+        categorical path averages point colours per pixel and needs no
+        quantisation.
 
     pinned_colors : ndarray of shape (K, 3), dtype uint8, or None
         RGB colours that must survive quantisation unchanged (e.g. noise
-        colour).
+        colour).  Only used with *max_colors*.
+
+    count_normalizer : callable or None, optional
+        Maps per-pixel point counts to alpha (see ``_DensityCountNormalizer``)
+        in the categorical path.  Use one shared by all tiles of a level so
+        neighbouring tiles match.  ``None`` equalises this image on its own.
+
+    value_normalizer : _DensityValueNormalizer or None, optional
+        Shared equalisation for the continuous colormap path.  ``None``
+        equalises this image on its own.
 
     Returns
     -------
@@ -764,23 +1016,7 @@ def render_density_overview_image(
             "Install it with: pip install datashader"
         )
 
-    xmin, xmax, ymin, ymax = bounds
-    x_extent = xmax - xmin
-    y_extent = ymax - ymin
-
-    if x_extent >= y_extent:
-        plot_width = resolution
-        plot_height = max(1, int(resolution * y_extent / x_extent))
-    else:
-        plot_height = resolution
-        plot_width = max(1, int(resolution * x_extent / y_extent))
-
-    canvas = ds.Canvas(
-        plot_width=plot_width,
-        plot_height=plot_height,
-        x_range=(xmin, xmax),
-        y_range=(ymin, ymax),
-    )
+    canvas = _density_canvas(bounds, resolution)
 
     # --- Strategy A: continuous cmap via ds.mean() --------------------------
     if cmap_name is not None and values is not None:
@@ -790,35 +1026,82 @@ def render_density_overview_image(
         # Colormap object, not a colormap *name* string (a bare string is
         # interpreted as a single colour), so resolve the name to a colour list.
         cmap_colors = cmap_name_to_color_list(cmap_name)
-        img = tf.shade(agg, cmap=cmap_colors, how="eq_hist")
+        if value_normalizer is not None:
+            img = tf.shade(
+                agg,
+                cmap=cmap_colors,
+                how=value_normalizer,
+                span=value_normalizer.span,
+            )
+        else:
+            img = tf.shade(agg, cmap=cmap_colors, how="eq_hist")
         # img = tf.spread(img, px=1, how="over")
-        return img.to_pil()
+        from PIL import Image as _PILImage
 
-    # --- Strategy B: categorical count_cat (with palette quantisation) ------
-    colors_rgba = _quantize_palette(
-        colors_rgba, max_colors, pinned_colors=pinned_colors
-    )
+        rgba = np.array(img.to_pil().convert("RGBA"))
+        return _PILImage.fromarray(_fill_transparent_rgb(rgba), mode="RGBA")
 
-    hex_colors = np.array(
-        ["#{:02x}{:02x}{:02x}".format(r, g, b) for r, g, b in colors_rgba[:, :3]]
-    )
+    # --- Strategy B: per-point colours, averaged per pixel ------------------
+    # Each pixel takes the mean colour of its points: the same result as
+    # ``count_cat`` shaded with a colour key, but from four aggregates rather
+    # than one per distinct colour, so palettes need no quantisation.
+    if max_colors is not None:
+        colors_rgba = _quantize_palette(
+            colors_rgba, max_colors, pinned_colors=pinned_colors
+        )
 
+    rgb = colors_rgba[:, :3].astype(np.float32)
     df = pd.DataFrame(
         {
             "x": coords[:, 0],
             "y": coords[:, 1],
-            "color": pd.Categorical(hex_colors),
+            "r": rgb[:, 0],
+            "g": rgb[:, 1],
+            "b": rgb[:, 2],
         }
     )
-
-    agg = canvas.points(df, "x", "y", agg=ds.count_cat("color"))
-    color_key = {c: c for c in np.unique(hex_colors)}
-    img = tf.shade(
-        agg, color_key=color_key, how="eq_hist", rescale_discrete_levels=True
+    agg = canvas.points(
+        df,
+        "x",
+        "y",
+        agg=ds.summary(n=ds.count(), r=ds.sum("r"), g=ds.sum("g"), b=ds.sum("b")),
     )
+    counts = agg["n"].data
+    drawn = counts > 0
+    rgba = np.zeros(counts.shape + (4,), dtype=np.uint8)
+    if drawn.any():
+        sums = np.stack([agg[c].data for c in ("r", "g", "b")], axis=-1)
+        mean_rgb = sums[drawn] / counts[drawn, None]
+        rgba[drawn, :3] = mean_rgb.astype(np.uint8)
+        if count_normalizer is None:
+            count_normalizer = _DensityCountNormalizer(np.bincount(counts[drawn]))
+        rgba[..., 3] = count_normalizer(counts)
+        _fill_transparent_rgb(rgba)
     # img = tf.spread(img, px=1, how="over")
 
-    return img.to_pil()
+    from PIL import Image as _PILImage
+
+    return _PILImage.fromarray(np.flipud(rgba), mode="RGBA")
+
+
+def _density_tile_statistics_task(
+    coords, full_bounds, level, row, col, resolution, values=None, value_range=None
+):
+    """Worker for :func:`_density_tile_statistics` on one quadtree tile.
+
+    Returns ``None`` when the tile contains no data points.
+    """
+    tile_bounds = _density_tile_bounds(full_bounds, level, row, col)
+    mask = _points_in_bounds(coords, tile_bounds)
+    if not mask.any():
+        return None
+    return _density_tile_statistics(
+        coords[mask],
+        tile_bounds,
+        resolution,
+        values=values[mask] if values is not None else None,
+        value_range=value_range,
+    )
 
 
 def _render_and_encode_tile(
@@ -836,6 +1119,9 @@ def _render_and_encode_tile(
     cmap_name=None,
     values=None,
     pinned_colors=None,
+    count_normalizer=None,
+    value_normalizer=None,
+    max_colors=None,
 ):
     """Render and encode a single density tile.  Designed to run in a worker
     thread — all arguments are picklable and the return value is a plain dict
@@ -846,27 +1132,13 @@ def _render_and_encode_tile(
     import io as _io
     import base64 as _b64
 
-    xmin, xmax, ymin, ymax = full_bounds
-    n_cols = 2**level
-    n_rows = 2**level
-    x_step = (xmax - xmin) / n_cols
-    y_step = (ymax - ymin) / n_rows
+    tile_bounds = _density_tile_bounds(full_bounds, level, row, col)
+    tile_xmin, tile_xmax, tile_ymin, tile_ymax = tile_bounds
 
-    tile_xmin = xmin + col * x_step
-    tile_xmax = xmin + (col + 1) * x_step
-    tile_ymin = ymin + row * y_step
-    tile_ymax = ymin + (row + 1) * y_step
-
-    mask = (
-        (coords[:, 0] >= tile_xmin)
-        & (coords[:, 0] <= tile_xmax)
-        & (coords[:, 1] >= tile_ymin)
-        & (coords[:, 1] <= tile_ymax)
-    )
+    mask = _points_in_bounds(coords, tile_bounds)
     if mask.sum() == 0:
         return None
 
-    tile_bounds = [tile_xmin, tile_xmax, tile_ymin, tile_ymax]
     tile_values = values[mask] if values is not None else None
     img = render_density_overview_image(
         coords[mask],
@@ -875,7 +1147,10 @@ def _render_and_encode_tile(
         tile_resolution,
         cmap_name=cmap_name,
         values=tile_values,
+        max_colors=max_colors,
         pinned_colors=pinned_colors,
+        count_normalizer=count_normalizer,
+        value_normalizer=value_normalizer,
     )
 
     # Encode immediately so we never need to pickle a PIL Image
@@ -903,6 +1178,71 @@ def _render_and_encode_tile(
     }
 
 
+def density_overview_fade_levels(
+    coords, bounds, tile_resolution, start_share=0.9, end_share=0.25, max_levels=10
+):
+    """When the density overview should fade into the points, from how
+    crowded the points are.
+
+    At pyramid level ``L`` a pixel spans ``extent / (tile_resolution * 2**L)``
+    data units.  The share of points that share their pixel with another
+    point falls as ``L`` grows; once most points sit alone in their pixel the
+    overview shows little that the points themselves do not.  The fade starts
+    where that share falls to *start_share* and ends where it falls to
+    *end_share*, interpolating linearly between levels.
+
+    Parameters
+    ----------
+    coords : ndarray of shape (N, 2)
+    bounds : sequence of float
+        ``[xmin, xmax, ymin, ymax]`` of the pyramid.
+    tile_resolution : int
+        Pixels across the longer axis of each tile.
+    start_share, end_share : float
+        Shares of points in crowded pixels at which the fade starts and ends.
+    max_levels : int
+        Finest level examined.
+
+    Returns
+    -------
+    (float, float, list of float)
+        Fade start and end in (fractional) pyramid levels -- level ``L`` is
+        shown at native resolution at ``L`` -- and the share per level
+        examined.
+    """
+    xmin, xmax, ymin, ymax = bounds
+    extent = max(xmax - xmin, ymax - ymin)
+    inside = (
+        (coords[:, 0] >= xmin)
+        & (coords[:, 0] <= xmax)
+        & (coords[:, 1] >= ymin)
+        & (coords[:, 1] <= ymax)
+    )
+    points = coords[inside]
+    if len(points) == 0:
+        return 0.0, 1.0, []
+    shares = []
+    for level in range(max_levels):
+        pixel = extent / (tile_resolution * 2**level)
+        ix = ((points[:, 0] - xmin) / pixel).astype(np.int64)
+        iy = ((points[:, 1] - ymin) / pixel).astype(np.int64)
+        _, counts = np.unique((ix << 32) + iy, return_counts=True)
+        shares.append(1.0 - np.count_nonzero(counts == 1) / len(points))
+        if shares[-1] <= end_share:
+            break
+
+    def crossing(target):
+        for level, share in enumerate(shares):
+            if share <= target:
+                if level == 0:
+                    return 0.0
+                previous = shares[level - 1]
+                return level - 1 + (previous - target) / max(previous - share, 1e-12)
+        return float(len(shares) - 1)
+
+    return crossing(start_share), crossing(end_share), shares
+
+
 def render_and_encode_all_density_tiles(
     point_dataframe,
     color_data,
@@ -916,6 +1256,7 @@ def render_and_encode_all_density_tiles(
     n_jobs=None,
     colormap_rawdata=None,
     noise_color="#999999",
+    max_colors=None,
 ):
     """Render and encode all density overview tiles in parallel.
 
@@ -941,11 +1282,22 @@ def render_and_encode_all_density_tiles(
     colormap_rawdata : list of ndarray or None
         Raw data arrays corresponding to ``colormaps_metadata`` (excluding the
         "none" base entry).  Used to obtain normalised values for continuous
-        colormaps so that ``ds.mean()`` can be used instead of ``count_cat``.
+        colormaps so that ``ds.mean()`` can be used instead of averaging colours.
     noise_color : str
         Hex colour string for noise / unlabelled points (e.g. ``"#999999"``).
-        This colour is pinned so that palette quantisation never merges it
-        with a nearby cluster centroid.
+        This colour is pinned so that palette quantisation (see
+        *max_colors*) never merges it with a nearby cluster centroid.
+    max_colors : int or None
+        If given, quantise each categorical colormap to at most this many
+        distinct colours, once over all points so every tile uses the same
+        colours.  Default ``None``: no quantisation is needed.
+
+    Notes
+    -----
+    Tiles are rendered in two passes.  The first gathers per-pixel
+    statistics of every tile; the second shades each tile with a histogram
+    equalisation built from all the tiles of its level, so that neighbouring
+    tiles match at their shared edges.
 
     Returns
     -------
@@ -1009,40 +1361,12 @@ def render_and_encode_all_density_tiles(
                 colormap_inputs.append((field, cm_rgba, cmap_name, norm_values, None))
             raw_idx += 1
 
-    # Build flat list of task arguments
-    tasks = []
-    for field, rgba, cmap_name, vals, pinned_cols in colormap_inputs:
-        for level in range(n_levels):
-            n_grid = 2**level
-            for row in range(n_grid):
-                for col in range(n_grid):
-                    tasks.append(
-                        (
-                            coords,
-                            rgba,
-                            bounds,
-                            level,
-                            row,
-                            col,
-                            tile_resolution,
-                            inline_data,
-                            file_prefix,
-                            html_file_prefix,
-                            field,
-                            cmap_name,
-                            vals,
-                            pinned_cols,
-                        )
-                    )
-
-    # Execute
     if n_jobs is None:
         n_jobs = os.cpu_count() or 1
-    n_jobs = min(n_jobs, len(tasks))
 
-    if n_jobs <= 1 or len(tasks) <= 1:
-        results = [_render_and_encode_tile(*t) for t in tasks]
-    else:
+    def _run(worker, tasks):
+        if min(n_jobs, len(tasks)) <= 1:
+            return [worker(*t) for t in tasks]
         # Use threads rather than processes: the worker calls into
         # datashader/numba and sklearn (MiniBatchKMeans), whose native
         # multi-threaded runtimes are not fork-safe. A ``ProcessPoolExecutor``
@@ -1052,8 +1376,104 @@ def render_and_encode_all_density_tiles(
         # Datashader releases the GIL during aggregation and PNG encoding is
         # largely I/O bound, so threads provide effective parallelism without
         # the fork hazard.
-        with ThreadPoolExecutor(max_workers=n_jobs) as pool:
-            results = list(pool.map(lambda t: _render_and_encode_tile(*t), tasks))
+        with ThreadPoolExecutor(max_workers=min(n_jobs, len(tasks))) as pool:
+            return list(pool.map(lambda t: worker(*t), tasks))
+
+    def _tiles(level):
+        n_grid = 2**level
+        return [(row, col) for row in range(n_grid) for col in range(n_grid)]
+
+    # Optional palette quantisation, done once over all points: quantising
+    # tile by tile picks different colours in neighbouring tiles.
+    colormap_inputs = [
+        (
+            field,
+            (
+                _quantize_palette(rgba, max_colors, pinned_colors=pinned_cols)
+                if cmap_name is None and max_colors is not None
+                else rgba
+            ),
+            cmap_name,
+            vals,
+            pinned_cols,
+        )
+        for field, rgba, cmap_name, vals, pinned_cols in colormap_inputs
+    ]
+
+    # Pass 1: per-pixel statistics of every tile, combined per level, so all
+    # tiles of a level share one histogram equalisation (per-tile eq_hist
+    # gives visible seams between tiles). Point counts are the same for every
+    # categorical colormap, so their statistics are computed once.
+    value_fields = {
+        field: (vals, _density_value_range(vals))
+        for field, _, cmap_name, vals, _ in colormap_inputs
+        if cmap_name is not None and vals is not None
+    }
+    stat_keys = []
+    stat_tasks = []
+    for level in range(n_levels):
+        for row, col in _tiles(level):
+            stat_keys.append((None, level))
+            stat_tasks.append((coords, bounds, level, row, col, tile_resolution))
+            for field, (vals, value_range) in value_fields.items():
+                stat_keys.append((field, level))
+                stat_tasks.append(
+                    (
+                        coords,
+                        bounds,
+                        level,
+                        row,
+                        col,
+                        tile_resolution,
+                        vals,
+                        value_range,
+                    )
+                )
+    stat_results = _run(_density_tile_statistics_task, stat_tasks)
+
+    histograms = {}
+    for key, hist in zip(stat_keys, stat_results):
+        if hist is not None:
+            histograms[key] = _add_histograms(histograms.get(key), hist)
+
+    count_normalizers = {
+        level: _DensityCountNormalizer(hist)
+        for (field, level), hist in histograms.items()
+        if field is None
+    }
+    value_normalizers = {
+        (field, level): _DensityValueNormalizer(hist, value_fields[field][1])
+        for (field, level), hist in histograms.items()
+        if field is not None
+    }
+
+    # Pass 2: render and encode every tile with its level's normaliser.
+    tasks = []
+    for field, rgba, cmap_name, vals, pinned_cols in colormap_inputs:
+        for level in range(n_levels):
+            for row, col in _tiles(level):
+                tasks.append(
+                    (
+                        coords,
+                        rgba,
+                        bounds,
+                        level,
+                        row,
+                        col,
+                        tile_resolution,
+                        inline_data,
+                        file_prefix,
+                        html_file_prefix,
+                        field,
+                        cmap_name,
+                        vals,
+                        pinned_cols,
+                        count_normalizers.get(level),
+                        value_normalizers.get((field, level)),
+                        None,  # any quantisation was done above
+                    )
+                )
+    results = _run(_render_and_encode_tile, tasks)
 
     # Reassemble into {field: [[tile_dicts], …]} pyramid structure
     output = {}
@@ -1070,7 +1490,15 @@ def render_and_encode_all_density_tiles(
     return output
 
 
-def _render_tile_level(coords, colors_rgba, full_bounds, level, tile_resolution):
+def _render_tile_level(
+    coords,
+    colors_rgba,
+    full_bounds,
+    level,
+    tile_resolution,
+    count_normalizer=None,
+    max_colors=None,
+):
     """Render all tiles for a single level of a quadtree tile pyramid.
 
     Parameters
@@ -1082,6 +1510,11 @@ def _render_tile_level(coords, colors_rgba, full_bounds, level, tile_resolution)
         Quadtree level (0 = 1 tile, 1 = 2x2, 2 = 4x4, ...).
     tile_resolution : int
         Pixel resolution per tile (longer axis).
+    count_normalizer : callable or None
+        Alpha equalisation shared by the tiles of this level.  ``None``
+        builds one from this level's tiles.
+    max_colors : int or None
+        Passed to :func:`render_density_overview_image`.
 
     Returns
     -------
@@ -1090,51 +1523,56 @@ def _render_tile_level(coords, colors_rgba, full_bounds, level, tile_resolution)
         ``[left, bottom, right, top]``), and ``"image"`` (``PIL.Image``).
         Tiles with no data points are omitted.
     """
-    xmin, xmax, ymin, ymax = full_bounds
-    n_cols = 2**level
-    n_rows = 2**level
-    x_step = (xmax - xmin) / n_cols
-    y_step = (ymax - ymin) / n_rows
+    n_grid = 2**level
+    tile_specs = []
+    for row in range(n_grid):
+        for col in range(n_grid):
+            tile_bounds = _density_tile_bounds(full_bounds, level, row, col)
+            mask = _points_in_bounds(coords, tile_bounds)
+            if mask.any():
+                tile_specs.append((row, col, tile_bounds, mask))
+
+    if count_normalizer is None:
+        histogram = None
+        for _, _, tile_bounds, mask in tile_specs:
+            histogram = _add_histograms(
+                histogram,
+                _density_tile_statistics(coords[mask], tile_bounds, tile_resolution),
+            )
+        count_normalizer = _DensityCountNormalizer(
+            histogram if histogram is not None else []
+        )
 
     tiles = []
-    for row in range(n_rows):
-        for col in range(n_cols):
-            tile_xmin = xmin + col * x_step
-            tile_xmax = xmin + (col + 1) * x_step
-            tile_ymin = ymin + row * y_step
-            tile_ymax = ymin + (row + 1) * y_step
-
-            # Filter points within this tile
-            mask = (
-                (coords[:, 0] >= tile_xmin)
-                & (coords[:, 0] <= tile_xmax)
-                & (coords[:, 1] >= tile_ymin)
-                & (coords[:, 1] <= tile_ymax)
-            )
-            if mask.sum() == 0:
-                continue
-
-            tile_bounds = [tile_xmin, tile_xmax, tile_ymin, tile_ymax]
-            img = render_density_overview_image(
-                coords[mask], colors_rgba[mask], tile_bounds, tile_resolution
-            )
-            # Store bounds in deck.gl format [left, bottom, right, top]
-            tiles.append(
-                {
-                    "row": row,
-                    "col": col,
-                    "bounds": [tile_xmin, tile_ymin, tile_xmax, tile_ymax],
-                    "image": img,
-                }
-            )
+    for row, col, tile_bounds, mask in tile_specs:
+        tile_xmin, tile_xmax, tile_ymin, tile_ymax = tile_bounds
+        img = render_density_overview_image(
+            coords[mask],
+            colors_rgba[mask],
+            tile_bounds,
+            tile_resolution,
+            max_colors=max_colors,
+            count_normalizer=count_normalizer,
+        )
+        tiles.append(
+            {
+                "row": row,
+                "col": col,
+                "bounds": [tile_xmin, tile_ymin, tile_xmax, tile_ymax],
+                "image": img,
+            }
+        )
 
     return tiles
 
 
 def render_density_overview_tile_pyramid(
-    coords, colors_rgba, bounds, n_levels, tile_resolution=2048
+    coords, colors_rgba, bounds, n_levels, tile_resolution=2048, max_colors=None
 ):
     """Render a multi-level quadtree tile pyramid of datashader images.
+
+    Every level is histogram-equalised as a whole, and any palette
+    quantisation is done once over all points, so neighbouring tiles match.
 
     Parameters
     ----------
@@ -1145,6 +1583,8 @@ def render_density_overview_tile_pyramid(
         Number of quadtree levels (1 = single tile, 2 = single + 2x2, etc.).
     tile_resolution : int
         Pixel resolution per tile.
+    max_colors : int or None
+        If given, quantise to at most this many distinct colours.
 
     Returns
     -------
@@ -1152,9 +1592,13 @@ def render_density_overview_tile_pyramid(
         ``pyramid[level]`` is a list of tile dicts with ``row``, ``col``,
         ``bounds``, and ``image`` keys.
     """
+    if max_colors is not None:
+        colors_rgba = _quantize_palette(colors_rgba, max_colors)
     pyramid = []
     for level in range(n_levels):
-        tiles = _render_tile_level(coords, colors_rgba, bounds, level, tile_resolution)
+        tiles = _render_tile_level(
+            coords, colors_rgba, bounds, level, tile_resolution, max_colors=None
+        )
         pyramid.append(tiles)
     return pyramid
 
