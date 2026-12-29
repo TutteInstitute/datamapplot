@@ -11,10 +11,27 @@ window.widgetChecks = (() => {
   const ok = (value, what) => { if (!value) throw new Error(what); };
   // Wait for something that takes frames to happen: they are slow without a GPU
   const until = async (test, what) => {
-    const end = performance.now() + 15000;
-    while (!test()) {
-      ok(performance.now() < end, `not in time: ${typeof what === 'function' ? what() : what}`);
-      await wait(50);
+    const start = performance.now();
+    const map = datamap.deckgl.animationLoop;
+    const mapStart = map.timeline.getTime();
+    let frames = 0;
+    let waiting = true;
+    const count = () => { frames += 1; if (waiting) requestAnimationFrame(count); };
+    requestAnimationFrame(count);
+    try {
+      while (!test()) {
+        const time = performance.now() - start;
+        // Whether the page gets frames, and whether the map still draws in them
+        ok(time < 30000, `not in time: ${typeof what === 'function' ? what() : what} (${[
+          `${frames} frames in ${Math.round(time)} ms`,
+          `clock of the map: ${Math.round(map.timeline.getTime() - mapStart)} ms`,
+          `WebGL context lost: ${Boolean(map.device?.isLost)}`,
+          `error: ${map._error || 'none'}`,
+        ].join(', ')})`);
+        await wait(50);
+      }
+    } finally {
+      waiting = false;
     }
   };
   const selected = () => [...datamap.getSelectedIndices()].map(Number).sort((a, b) => a - b);
