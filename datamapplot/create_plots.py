@@ -548,9 +548,9 @@ def create_interactive_plot(
     raw_data_height = raw_data_bounds[3] - raw_data_bounds[2]
     raw_data_scale = np.max([raw_data_width, raw_data_height])
 
-    data_map_coords = (30.0 / raw_data_scale) * (
-        data_map_coords - np.mean(data_map_coords, axis=0)
-    )
+    coordinate_scale = 30.0 / raw_data_scale
+    coordinate_center = np.mean(data_map_coords, axis=0)
+    data_map_coords = coordinate_scale * (data_map_coords - coordinate_center)
     # An iterator can only be read once, and the widgets are needed again.
     plot_widgets = as_widget_list(render_html_kwds.get("widgets"))
     if render_html_kwds.get("widgets") is not None:
@@ -717,6 +717,11 @@ def create_interactive_plot(
             "y": data_map_coords.T[1],
         }
     )
+    # For what users place on the map, see WidgetContext.to_page
+    point_dataframe.attrs["coordinates"] = {
+        "scale": float(coordinate_scale),
+        "center": [float(value) for value in coordinate_center],
+    }
     if hover_text is not None:
         point_dataframe["hover_text"] = np.asarray(hover_text)
 

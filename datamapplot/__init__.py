@@ -2,6 +2,7 @@ from datamapplot.create_plots import create_plot, create_interactive_plot
 from datamapplot.plot_rendering import render_plot
 from datamapplot.interactive_rendering import render_html
 from datamapplot.fields import Field
+from datamapplot.annotations import Arrow, Circle, Rectangle, TextNote
 from datamapplot.widgets import (
     WidgetBase,
     WidgetContext,
@@ -67,6 +68,11 @@ __all__ = [
     "MiniMapWidget",
     "RESTSearchWidget",
     "AnnotationWidget",
+    # Annotations
+    "TextNote",
+    "Arrow",
+    "Circle",
+    "Rectangle",
     # Widget helpers
     "WidgetConfig",
     "VALID_LOCATIONS",

@@ -1,140 +1,82 @@
-/* AnnotationWidget Styles (colours from the --dmp-* widget theme) */
+/* Annotations (the parts of the panel are in widget_parts.css) */
 
-/* ---- Overlay canvas ---- */
-.annotation-overlay-canvas {
+.annotation-container {
+    min-width: 15em;
+}
+
+/* Over the map, but under all widgets. More specific than the rule for the map. */
+#deck-container canvas.annotation-overlay-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    background: none;
     pointer-events: none;
-    image-rendering: auto;
 }
 
-/* ---- Toolbar ---- */
-.annotation-toolbar {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 12px;
-    flex-wrap: wrap;
-}
-
-.annotation-tool-group {
-    display: flex;
-    gap: 2px;
-    padding-right: 8px;
-    border-right: var(--dmp-divider);
-}
-
-.annotation-tool-group:last-child {
-    border-right: none;
-}
-
-.annotation-tool-btn,
-.annotation-action-btn {
-    width: 32px;
-    height: 32px;
-    border: none;
-    background-color: transparent;
-    color: inherit;
-    cursor: pointer;
-    border-radius: var(--dmp-control-radius);
-    transition: background-color 0.2s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-}
-
-.annotation-tool-btn:hover,
-.annotation-action-btn:hover {
-    background-color: var(--dmp-hover-background);
-}
-
-.annotation-tool-btn.active,
-.annotation-tool-btn.active:hover {
-    background-color: var(--dmp-accent-color);
-    color: var(--dmp-accent-text-color);
-}
-
-.annotation-tool-btn svg,
-.annotation-action-btn svg {
-    fill: currentColor;
-}
-
-.annotation-action-btn:disabled {
-    opacity: 0.3;
-    cursor: not-allowed;
-}
-
-/* ---- Annotation list ---- */
-.annotation-list {
-    border: var(--dmp-control-border);
-    border-radius: var(--dmp-control-radius);
-    overflow: hidden;
-}
-
-.annotation-list-header {
-    padding: 8px 10px;
-    font-weight: var(--dmp-heading-weight);
-    font-size: var(--dmp-small-font-size);
-    border-bottom: var(--dmp-divider);
-}
-
-.annotation-list-items {
-    max-height: 300px;
-    overflow-y: auto;
-}
-
-.annotation-list-item {
-    display: flex;
-    align-items: center;
-    padding: 6px 10px;
-    border-bottom: var(--dmp-divider);
-    border-left: 3px solid transparent;
-    cursor: pointer;
-    transition: background-color 0.2s;
-}
-
-.annotation-list-item:hover {
-    background-color: var(--dmp-hover-background);
-}
-
-.annotation-list-item.selected {
-    border-left-color: var(--dmp-accent-color);
-}
-
-.annotation-list-item:last-child {
-    border-bottom: none;
-}
-
-.annotation-list-label {
+.annotation-tools > .dmp-button {
     flex: 1;
-    font-size: var(--dmp-small-font-size);
 }
 
-.annotation-list-delete {
-    width: 22px;
-    height: 22px;
-    border: none;
-    background-color: transparent;
-    color: var(--dmp-text-muted-color);
-    font-size: var(--dmp-heading-font-size);
-    line-height: 1;
-    cursor: pointer;
-    border-radius: 50%;
+.annotation-style {
+    flex-wrap: wrap;
+    margin-top: var(--dmp-space);
+}
+
+.annotation-style input[type="range"] {
+    flex: 1;
+    min-width: 4em;
+}
+
+.annotation-palette {
+    display: flex;
+    gap: calc(var(--dmp-space) / 2);
+}
+
+.annotation-palette > .dmp-swatch.active {
+    outline: 2px solid var(--dmp-accent-color);
+    outline-offset: 1px;
+}
+
+.annotation-list {
+    max-height: 30vh;
+    margin-top: var(--dmp-space);
+}
+
+.annotation-list svg {
+    flex-shrink: 0;
+    width: 1.2em;
+    height: 1.2em;
+}
+
+/* The name of an annotation, which selects it */
+.annotation-name {
     padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
 }
 
-.annotation-list-delete:hover {
-    background-color: var(--dmp-hover-background);
+.annotation-message {
+    margin-top: var(--dmp-space);
     color: var(--dmp-danger-color);
 }
 
-/* ---- Inline text input ---- */
+/* Text being written, in the place and with the font it will have */
 .annotation-text-input {
-    font-family: inherit;
-    border: 2px solid var(--dmp-accent-color);
+    position: fixed;
+    z-index: 2;
+    box-sizing: content-box;
+    margin: 0;
+    padding: 2px 4px;
+    border: 1px solid var(--dmp-accent-color);
     border-radius: var(--dmp-control-radius);
-    padding: 4px 8px;
     outline: none;
     background: var(--dmp-panel-background-opaque);
-    min-width: 120px;
-    box-shadow: var(--dmp-panel-shadow);
-    transform: translate(-50%, -50%);
+    overflow: hidden;
+    resize: none;
+    white-space: pre;
 }

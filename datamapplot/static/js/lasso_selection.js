@@ -232,13 +232,7 @@ class LassoSelectionTool {
             });
         });
 
-        this.datamap.deckgl.setProps({
-            controller: {
-                dragPan: !this.selectionMode,
-                dragRotate: !this.selectionMode,
-            },
-            getCursor: ({ isDragging }) => this.selectionMode ? "crosshair" : (isDragging ? "grabbing" : "grab"),
-        });
+        this.datamap.setInputMode('lasso', enabled ? { cursor: 'crosshair' } : null);
 
         if (!enabled) {
             this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -262,7 +256,7 @@ class LassoSelectionTool {
      */
     initEventListeners() {
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Shift' && !this.selectionMode) {
+            if (e.key === 'Shift' && !this.selectionMode && !this.datamap.isInputTaken('lasso')) {
                 this.setSelectionMode(true);
             }
         });

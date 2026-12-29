@@ -32,6 +32,33 @@ window.widgetChecks = (() => {
     return found;
   };
 
+  // A drag of the pointer on the map, or a click for a single place
+  const drag = (...places) => {
+    const { canvas } = datamap.deckgl;
+    const send = (type, [x, y], buttons) => canvas.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, pointerType: 'mouse',
+      button: type === 'pointermove' ? -1 : 0, buttons, clientX: x, clientY: y,
+    }));
+    send('pointerdown', places[0], 1);
+    for (const place of places.slice(1)) send('pointermove', place, 1);
+    send('pointerup', places[places.length - 1], 0);
+  };
+  const press = (key, options = {}, target = document.body) => (
+    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }))
+  );
+  const annotationWidget = () => {
+    const widget = Object.values(datamap.widgets).find((w) => w.containerId === 'annotation-container');
+    ok(widget, 'no annotation widget');
+    return widget;
+  };
+  const write = (text, key) => {
+    const field = $('.annotation-text-input');
+    ok(field, 'no text field');
+    field.value = text;
+    press(key, {}, field);
+    same($$('.annotation-text-input').length, 0, 'text fields left');
+  };
+
   const checks = {
     'element ids are unique': async () => {
       const ids = $$('[id]').map((e) => e.id);
@@ -123,6 +150,70 @@ window.widgetChecks = (() => {
       }
       datamap.clearSelections();
       for (const h of histograms) same(h.querySelectorAll('.d3histogram-binFocus').length, 0, `${h.id} cleared`);
+    },
+
+    'text is annotated once with Enter, and not with Escape': async () => {
+      const widget = annotationWidget();
+      const { length } = widget.annotations;
+      widget.selectTool('text');
+      drag([800, 500]);
+      write('kept', 'Enter');
+      same(widget.annotations.slice(length).map((a) => a.text), ['kept'], 'after Enter');
+      widget.selectTool('text');
+      drag([800, 600]);
+      write('given up', 'Escape');
+      same(widget.annotations.length, length + 1, 'after Escape');
+      same(widget.tool, null, 'tool');
+      widget.undo();
+      same(widget.annotations.length, length, 'after undo');
+    },
+
+    'annotations are drawn, moved, resized, restyled and deleted': async () => {
+      const widget = annotationWidget();
+      const before = JSON.stringify(widget.annotations);
+      const view = JSON.stringify(datamap.getViewState());
+      widget.selectTool('rectangle');
+      drag([700, 400], [750, 450], [800, 500]);
+      const { selected } = widget;
+      same(selected?.type, 'rectangle', 'drawn and selected');
+      const corners = () => widget._handles(widget.annotations.at(-1)).slice(0, 2)
+        .map(([, x, y]) => [Math.round(x), Math.round(y)]);
+      same(corners(), [[700, 400], [800, 500]], 'drawn');
+      drag([750, 400], [760, 420], [770, 430]);
+      same(corners(), [[720, 430], [820, 530]], 'moved');
+      drag([820, 530], [850, 560], [900, 600]);
+      same(corners(), [[720, 430], [900, 600]], 'resized');
+      same(JSON.stringify(datamap.getViewState()), view, 'view');
+      $(`#${widget.containerId} .annotation-palette > :last-child`).click();
+      same(widget.selected.strokeColor, widget.palette.at(-1), 'color');
+      press('Delete');
+      same(JSON.stringify(widget.annotations), before, 'deleted');
+      for (let i = 0; i < 2; i++) press('z', { ctrlKey: true });
+      same(corners(), [[720, 430], [900, 600]], 'undone');
+      while (widget.undoStack.length) widget.undo();
+      same(JSON.stringify(widget.annotations), before, 'all undone');
+    },
+
+    'annotation text is no HTML, and an opacity of 0 is kept': async () => {
+      const widget = annotationWidget();
+      const [note, circle] = widget.annotations;
+      same($(`#${widget.containerId} .annotation-name`).textContent, note.text, 'name');
+      same(circle.fillOpacity, 0, 'opacity');
+      same(widget._read(JSON.parse(JSON.stringify(widget.annotations))), widget.annotations, 'read again');
+    },
+
+    'the map can be panned after a tool or the lasso was used': async () => {
+      const widget = annotationWidget();
+      const { controller } = datamap.deckgl.props;
+      widget.selectTool('arrow');
+      press('Shift');
+      same(datamap.lassoSelector.selectionMode, false, 'lasso while drawing');
+      same(datamap.deckgl.props.controller.dragPan, false, 'pan while drawing');
+      press('Escape');
+      datamap.lassoSelector.setSelectionMode(true);
+      datamap.lassoSelector.setSelectionMode(false);
+      const after = datamap.deckgl.props.controller;
+      same([after.dragPan, after.scrollZoom], [true, controller.scrollZoom], 'controller');
     },
 
     'histogram bins select their points, and leave the other alone': async () => {

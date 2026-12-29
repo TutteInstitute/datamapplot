@@ -1,897 +1,1006 @@
 /**
- * AnnotationWidget — Canvas-based annotation overlay for DataMapPlot
+ * Annotations on the map: text, arrows, circles and rectangles.
  *
- * All annotations live on a single HTML5 Canvas that sits over the deck.gl
- * viewport.  Coordinates are stored in data-space (the same x/y used by
- * the scatter plot) and re-projected to screen pixels on every viewstate
- * change, so annotations track with pan / zoom automatically.
+ * They are drawn on a canvas over the map and under the widgets, which never
+ * takes any events. Their positions are those of the data, and are projected to
+ * the screen each time the view changes.
  *
- * No deck.gl layers are created — this completely avoids layer-management
- * conflicts with the DataMap core.
+ * Pointer events are caught on their way to the map: those for annotations stop
+ * here, and all others go on, so that the map and the widgets work as always.
  *
- * Coordinate system:
- *   data  coords  — the original x,y from the dataset
- *   screen coords  — CSS pixels from top-left of the viewport
+ * An annotation is a plain object, the same as in exported files:
+ *   { id, type: 'text', position, text, color, size, ... }
+ *   { id, type: 'arrow', start, end, color, width, arrowheadSize }
+ *   { id, type: 'circle', center, radius, strokeColor, strokeWidth, fillColor, fillOpacity }
+ *   { id, type: 'rectangle', topLeft, bottomRight, strokeColor, ... }
  */
-
-// ===== Annotation Data Models =====
-
-class Annotation {
-    constructor(id, type) {
-        this.id = id || `ann-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        this.type = type;
-        this.created = Date.now();
-        this.modified = Date.now();
-    }
-    toJSON() {
-        return { id: this.id, type: this.type, created: this.created, modified: this.modified };
-    }
-}
-
-class TextAnnotation extends Annotation {
-    constructor(id, position, text, options = {}) {
-        super(id, 'text');
-        this.position = position;                          // {x, y} data coords
-        this.text = text;
-        this.color = options.color || '#000000';
-        this.size = options.size || 14;                    // base font size (px)
-        this.fontWeight = options.fontWeight || 'normal';
-        this.fontFamily = options.fontFamily || 'sans-serif';
-        this.backgroundColor = options.backgroundColor || null;
-        this.padding = options.padding || 4;
-        this.createdAtZoom = options.createdAtZoom || null; // zoom level when created
-    }
-    toJSON() {
-        return {
-            ...super.toJSON(), position: this.position, text: this.text,
-            color: this.color, size: this.size, fontWeight: this.fontWeight,
-            fontFamily: this.fontFamily, backgroundColor: this.backgroundColor,
-            padding: this.padding, createdAtZoom: this.createdAtZoom,
-        };
-    }
-}
-
-class ArrowAnnotation extends Annotation {
-    constructor(id, start, end, options = {}) {
-        super(id, 'arrow');
-        this.start = start;  // {x, y}
-        this.end = end;
-        this.color = options.color || '#FF0000';
-        this.width = options.width || 2;
-        this.arrowheadSize = options.arrowheadSize || 10;
-    }
-    toJSON() {
-        return {
-            ...super.toJSON(), start: this.start, end: this.end,
-            color: this.color, width: this.width, arrowheadSize: this.arrowheadSize,
-        };
-    }
-}
-
-class CircleAnnotation extends Annotation {
-    constructor(id, center, radius, options = {}) {
-        super(id, 'circle');
-        this.center = center;
-        this.radius = radius;   // data-space units
-        this.strokeColor = options.strokeColor || '#FF0000';
-        this.strokeWidth = options.strokeWidth || 2;
-        this.fillColor = options.fillColor || '#FF0000';
-        this.fillOpacity = options.fillOpacity || 0.2;
-    }
-    toJSON() {
-        return {
-            ...super.toJSON(), center: this.center, radius: this.radius,
-            strokeColor: this.strokeColor, strokeWidth: this.strokeWidth,
-            fillColor: this.fillColor, fillOpacity: this.fillOpacity,
-        };
-    }
-}
-
-class RectangleAnnotation extends Annotation {
-    constructor(id, topLeft, bottomRight, options = {}) {
-        super(id, 'rectangle');
-        this.topLeft = topLeft;
-        this.bottomRight = bottomRight;
-        this.strokeColor = options.strokeColor || '#FF0000';
-        this.strokeWidth = options.strokeWidth || 2;
-        this.fillColor = options.fillColor || '#FF0000';
-        this.fillOpacity = options.fillOpacity || 0.2;
-    }
-    toJSON() {
-        return {
-            ...super.toJSON(), topLeft: this.topLeft, bottomRight: this.bottomRight,
-            strokeColor: this.strokeColor, strokeWidth: this.strokeWidth,
-            fillColor: this.fillColor, fillOpacity: this.fillOpacity,
-        };
-    }
-}
-
-// ===== Main Widget Class =====
-
 class AnnotationWidget {
+    static TYPES = {
+        text: { title: 'Text', points: ['position'] },
+        arrow: { title: 'Arrow', points: ['start', 'end'] },
+        circle: { title: 'Circle', points: ['center'] },
+        rectangle: { title: 'Rectangle', points: ['topLeft', 'bottomRight'] },
+    };
+
+    /** All annotation widgets of the page, and the one that was used last. */
+    static instances = new Set();
+    static current = null;
+
     constructor(containerId, config, datamap) {
         this.containerId = containerId;
         this.config = config;
         this.datamap = datamap;
-        // Text follows the page (the plot's font and theme colour) unless set.
-        const page = getComputedStyle(document.body);
-        this.config.defaults.text_color = this.config.defaults.text_color || page.color;
-        this.config.defaults.font_family = this.config.defaults.font_family || page.fontFamily;
+        this.container = document.getElementById(containerId);
+        this.readOnly = config.features.read_only;
 
-        // State
         this.annotations = [];
-        this.currentTool = null;       // 'text' | 'arrow' | 'circle' | 'rectangle' | null
-        this.drawingState = null;      // in-progress shape while dragging
-        this.selectedAnnotation = null;
+        this.selectedId = null;
+        this.tool = null;
+        this.draft = null;       // what is being drawn
+        this.gesture = null;     // what the pointer is doing, from down to up
+        this.editor = null;      // the text field, while there is one
+        this.undoStack = [];
+        this.redoStack = [];
 
-        // Canvas references (created in initCanvas)
-        this.canvas = null;
-        this.ctx = null;
+        const page = getComputedStyle(document.body);
+        const { defaults } = config;
+        this.fontFamily = page.fontFamily;
+        this.style = {
+            textColor: defaults.text_color ?? page.color,
+            textSize: defaults.text_size,
+            strokeColor: defaults.stroke_color ?? this._themeColor('danger'),
+            strokeWidth: defaults.stroke_width,
+            fillOpacity: defaults.fill_opacity,
+        };
+        this.palette = config.palette ?? [
+            page.color, this._themeColor('danger'), this._themeColor('accent'),
+            '#f28e2b', '#59a14f', '#b07aa1',
+        ];
 
-        // Inline text input reference
-        this._textInput = null;
-
-        // View-state listener id for the centralised dispatcher
-        this._viewStateListenerId = 'annotation';
-
-        // Resize observer
-        this._resizeObserver = null;
-
-        // Pending redraw frame id
-        this._rafId = null;
-
-        this.initialize();
-    }
-
-    // ------------------------------------------------------------------
-    //  Initialisation
-    // ------------------------------------------------------------------
-
-    initialize() {
-        const container = document.getElementById(this.containerId);
-        if (!container) {
-            console.error(`AnnotationWidget: container #${this.containerId} not found`);
-            return;
+        AnnotationWidget.instances.add(this);
+        AnnotationWidget.current ??= this;
+        this._events = new AbortController();
+        this._createCanvas();
+        this.datamap.onViewStateChange(this.containerId, () => this.redraw());
+        if (!this.readOnly) {
+            this._createPanel();
+            this._listen();
         }
+        this.annotations = this._read(this._stored() ?? config.initial_annotations);
+        this._update();
+    }
 
-        this.renderToolbar(container);
-        this.initCanvas();
-        this.attachToolbarListeners();
-        this.attachDrawingListeners();
-        this.hookViewStateChange();
+    /** Take the widget off the page. */
+    destroy() {
+        this.editor?.close(false);
+        this.selectTool(null);
+        this._events.abort();
+        this._resizeObserver.disconnect();
+        this.datamap.offViewStateChange(this.containerId);
+        this.datamap.setInputMode(this.containerId, null);
+        cancelAnimationFrame(this._frame);
+        this.canvas.remove();
+        this.container.replaceChildren();
+        AnnotationWidget.instances.delete(this);
+        if (AnnotationWidget.current === this) AnnotationWidget.current = null;
+    }
 
-        if (this.config.initial_annotations && this.config.initial_annotations.length > 0) {
-            this.loadAnnotations(this.config.initial_annotations);
-        }
+    get selected() {
+        return this.annotations.find((a) => a.id === this.selectedId) ?? null;
+    }
+
+    _themeColor(name) {
+        // As a color rather than a variable, for the canvas and exported files
+        const probe = document.createElement('span');
+        probe.style.color = `var(--dmp-${name}-color)`;
+        document.body.append(probe);
+        const { color } = getComputedStyle(probe);
+        probe.remove();
+        return color;
     }
 
     // ------------------------------------------------------------------
-    //  Canvas setup
+    //  Reading and changing annotations
     // ------------------------------------------------------------------
 
-    initCanvas() {
-        this.canvas = document.createElement('canvas');
-        this.canvas.className = 'annotation-overlay-canvas';
-        this.canvas.style.position = 'fixed';
-        this.canvas.style.top = '0';
-        this.canvas.style.left = '0';
-        this.canvas.style.zIndex = '50';
-        this.canvas.style.pointerEvents = 'none';     // pass-through by default
-        document.body.appendChild(this.canvas);
-
-        this.ctx = this.canvas.getContext('2d');
-        this._sizeCanvas();
-
-        // Re-size whenever the viewport changes
-        this._resizeObserver = new ResizeObserver(() => {
-            this._sizeCanvas();
-            this.redraw();
-        });
-        this._resizeObserver.observe(this.datamap.container);
-    }
-
-    _sizeCanvas() {
-        const dpr = window.devicePixelRatio || 1;
-        const w = this.datamap.container.clientWidth;
-        const h = this.datamap.container.clientHeight;
-        this.canvas.style.width = w + 'px';
-        this.canvas.style.height = h + 'px';
-        this.canvas.width = w * dpr;
-        this.canvas.height = h * dpr;
-        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);   // scale once
-    }
-
-    // ------------------------------------------------------------------
-    //  View-state hook  (re-render on every pan / zoom)
-    // ------------------------------------------------------------------
-
-    hookViewStateChange() {
-        this.datamap.onViewStateChange(this._viewStateListenerId, () => {
-            this.scheduleRedraw();
-        });
-    }
-
-    scheduleRedraw() {
-        if (this._rafId) return;                       // already scheduled
-        this._rafId = requestAnimationFrame(() => {
-            this._rafId = null;
-            this.redraw();
-        });
-    }
-
-    // ------------------------------------------------------------------
-    //  Coordinate helpers  (use deck.gl's own viewport, like the lasso)
-    // ------------------------------------------------------------------
-
-    _getViewport() {
-        return (
-            this.datamap.deckgl.viewManager?.getViewports()[0] ||
-            this.datamap.deckgl.getViewports?.()[0] ||
-            null
-        );
-    }
-
-    _getCurrentZoom() {
-        const vs = this.datamap.deckgl.viewState || this.datamap.deckgl.props.initialViewState;
-        return vs ? vs.zoom : 0;
-    }
-
-    screenToData(sx, sy) {
-        const vp = this._getViewport();
-        if (!vp) return { x: 0, y: 0 };
-        const [x, y] = vp.unproject([sx, sy]);
-        return { x, y };
-    }
-
-    dataToScreen(x, y) {
-        const vp = this._getViewport();
-        if (!vp) return [0, 0];
-        return vp.project([x, y]);                     // [screenX, screenY]
-    }
-
-    // ------------------------------------------------------------------
-    //  Toolbar rendering  (lives inside the drawer container)
-    // ------------------------------------------------------------------
-
-    renderToolbar(container) {
-        const t = this.config.tools;
-        container.innerHTML = `
-        <div class="annotation-widget">
-            <div class="annotation-toolbar">
-                <div class="annotation-tool-group">
-                    ${t.text ? `<button class="annotation-tool-btn" data-tool="text" title="Add text"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M5 4v3h5.5v12h3V7H19V4z"/></svg></button>` : ''}
-                    ${t.arrow ? `<button class="annotation-tool-btn" data-tool="arrow" title="Draw arrow"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M16.01 11H4v2h12.01v3L20 12l-3.99-4z"/></svg></button>` : ''}
-                    ${t.circle ? `<button class="annotation-tool-btn" data-tool="circle" title="Draw circle"><svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>` : ''}
-                    ${t.rectangle ? `<button class="annotation-tool-btn" data-tool="rectangle" title="Draw rectangle"><svg width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>` : ''}
-                </div>
-                <div class="annotation-tool-group">
-                    <button class="annotation-action-btn" data-action="delete" title="Delete selected" disabled>
-                        <svg width="20" height="20" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
-                    </button>
-                    <button class="annotation-action-btn" data-action="clear" title="Clear all">
-                        <svg width="20" height="20" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
-                    </button>
-                </div>
-                ${this.config.features.export || this.config.features.import ? `
-                <div class="annotation-tool-group">
-                    ${this.config.features.export ? `<button class="annotation-action-btn" data-action="export" title="Export annotations"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19 12v7H5v-7H3v7c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-7h-2zm-6 .67l2.59-2.58L17 11.5l-5 5-5-5 1.41-1.41L11 12.67V3h2z"/></svg></button>` : ''}
-                    ${this.config.features.import ? `
-                        <button class="annotation-action-btn" data-action="import" title="Import annotations"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19 12v7H5v-7H3v7c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-7h-2zm-6-.67l2.59 2.58L17 12.5l-5-5-5 5 1.41 1.41L11 11.33V21h2z"/></svg></button>
-                        <input type="file" id="${this.containerId}-import-file" accept=".json" style="display:none;" />
-                    ` : ''}
-                </div>` : ''}
-            </div>
-            <div class="annotation-list">
-                <div class="annotation-list-header">Annotations (<span class="annotation-count">0</span>)</div>
-                <div class="annotation-list-items"></div>
-            </div>
-        </div>`;
-    }
-
-    // ------------------------------------------------------------------
-    //  Toolbar event wiring
-    // ------------------------------------------------------------------
-
-    attachToolbarListeners() {
-        const root = document.getElementById(this.containerId);
-
-        // Tool buttons
-        root.querySelectorAll('.annotation-tool-btn').forEach(btn => {
-            btn.addEventListener('click', () => this.selectTool(btn.dataset.tool));
-        });
-
-        // Action buttons
-        root.querySelectorAll('.annotation-action-btn').forEach(btn => {
-            btn.addEventListener('click', () => this.handleAction(btn.dataset.action));
-        });
-
-        // Import file input
-        if (this.config.features.import) {
-            const fileInput = document.getElementById(`${this.containerId}-import-file`);
-            if (fileInput) fileInput.addEventListener('change', (e) => this.handleImport(e));
-        }
-    }
-
-    // ------------------------------------------------------------------
-    //  Tool selection  (enable / disable drawing mode)
-    // ------------------------------------------------------------------
-
-    selectTool(tool) {
-        // Toggle off if same tool clicked again
-        this.currentTool = this.currentTool === tool ? null : tool;
-
-        // Button highlight
-        document.querySelectorAll(`#${this.containerId} .annotation-tool-btn`).forEach(btn => {
-            btn.classList.toggle('active', btn.dataset.tool === this.currentTool);
-        });
-
-        this._setDrawingMode(!!this.currentTool);
-    }
-
-    /** Enable / disable drawing mode (pointer capture + deck.gl controller). */
-    _setDrawingMode(active) {
-        // Canvas pointer-events
-        this.canvas.style.pointerEvents = active ? 'all' : 'none';
-
-        // Deck.gl controller
-        this.datamap.deckgl.setProps({
-            controller: {
-                scrollZoom: { speed: this.datamap.scrollZoomSpeed ?? 0.01, smooth: true },
-                dragPan: !active,
-                dragRotate: !active,
-            },
-            getCursor: active
-                ? () => 'crosshair'
-                : ({ isDragging }) => isDragging ? 'grabbing' : 'grab',
-        });
-    }
-
-    // ------------------------------------------------------------------
-    //  Drawing interaction  (mouse events on the overlay canvas)
-    // ------------------------------------------------------------------
-
-    attachDrawingListeners() {
-        // We listen on window so that drags that leave the canvas still complete.
-        // Each handler is a bound reference so we can remove them in destroy().
-        this._onMouseDown = this._handleMouseDown.bind(this);
-        this._onMouseMove = this._handleMouseMove.bind(this);
-        this._onMouseUp = this._handleMouseUp.bind(this);
-        this._onKeyDown = this._handleKeyDown.bind(this);
-
-        window.addEventListener('mousedown', this._onMouseDown);
-        window.addEventListener('mousemove', this._onMouseMove);
-        window.addEventListener('mouseup', this._onMouseUp);
-        window.addEventListener('keydown', this._onKeyDown);
-    }
-
-    _handleKeyDown(e) {
-        if (e.key === 'Escape') {
-            // Cancel in-progress drawing or deselect tool
-            if (this.drawingState) {
-                this.drawingState = null;
-                this.redraw();
+    /** Complete and check annotations from Python or a file. */
+    _read(list) {
+        if (!Array.isArray(list)) throw new Error('it has no list of annotations');
+        const ids = new Set();
+        return list.map((given, i) => {
+            const type = AnnotationWidget.TYPES[given?.type];
+            if (!type) throw new Error(`annotation ${i + 1} has the unknown type "${given?.type}"`);
+            const isPoint = (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y);
+            if (!type.points.every((name) => isPoint(given[name]))
+                || (given.type === 'circle' && !(given.radius > 0))
+                || (given.type === 'text' && typeof given.text !== 'string')) {
+                throw new Error(`annotation ${i + 1} (${given.type}) is not complete`);
             }
-            if (this._textInput) this._removeTextInput();
-            if (this.currentTool) this.selectTool(null);
-        }
+            const annotation = this._new(given.type, structuredClone(given));
+            if (ids.has(annotation.id)) annotation.id = this._newId();
+            ids.add(annotation.id);
+            return annotation;
+        });
     }
 
-    _handleMouseDown(e) {
-        if (!this.currentTool) return;
-        // Only respond to clicks on our overlay canvas
-        if (e.target !== this.canvas) return;
+    _newId() {
+        return `ann-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+    }
 
-        const coords = this.screenToData(e.clientX, e.clientY);
-
-        if (this.currentTool === 'text') {
-            this._showTextInput(e.clientX, e.clientY, coords);
-            return;
+    /** An annotation with the current style, except for what is given. */
+    _new(type, given) {
+        const { style } = this;
+        const known = Object.fromEntries(Object.entries(given).filter(([, value]) => value != null));
+        const base = { id: this._newId(), type, created: Date.now(), modified: Date.now() };
+        if (type === 'text') {
+            return {
+                ...base, color: style.textColor, size: style.textSize, fontWeight: 'normal',
+                fontFamily: this.fontFamily, padding: 4, ...known,
+            };
         }
-
-        // Start a drag for arrow / circle / rectangle
-        this.drawingState = {
-            tool: this.currentTool,
-            startData: coords,
-            currentData: coords,
+        if (type === 'arrow') {
+            return { ...base, color: style.strokeColor, width: style.strokeWidth, arrowheadSize: 10, ...known };
+        }
+        return {
+            ...base, strokeColor: style.strokeColor, strokeWidth: style.strokeWidth,
+            fillColor: known.strokeColor ?? style.strokeColor, fillOpacity: style.fillOpacity, ...known,
         };
     }
 
-    _handleMouseMove(e) {
-        if (!this.drawingState) return;
-        this.drawingState.currentData = this.screenToData(e.clientX, e.clientY);
-        this.redraw();   // includes the live preview
+    /**
+     * Make a change that can be undone.
+     * @param {Function} change  Changes this.annotations or what is in it.
+     */
+    change(change) {
+        const before = structuredClone(this.annotations);
+        change();
+        this._commit(before);
     }
 
-    _handleMouseUp(e) {
-        if (!this.drawingState) return;
-        const { tool, startData } = this.drawingState;
-        const endData = this.screenToData(e.clientX, e.clientY);
-        this.drawingState = null;
-
-        // Ignore tiny drags (accidental clicks)
-        const [sx, sy] = this.dataToScreen(startData.x, startData.y);
-        const [ex, ey] = this.dataToScreen(endData.x, endData.y);
-        if (Math.hypot(ex - sx, ey - sy) < 4) { this.redraw(); return; }
-
-        if (tool === 'arrow') {
-            this._commitArrow(startData, endData);
-        } else if (tool === 'circle') {
-            const r = Math.hypot(endData.x - startData.x, endData.y - startData.y);
-            this._commitCircle(startData, r);
-        } else if (tool === 'rectangle') {
-            this._commitRectangle(startData, endData);
+    /** Keep what has changed since `before` was copied. */
+    _commit(before) {
+        if (JSON.stringify(before) !== JSON.stringify(this.annotations)) {
+            this.undoStack.push(before);
+            if (this.undoStack.length > 100) this.undoStack.shift();
+            this.redoStack = [];
+            this._store();
         }
-
-        this.selectTool(null);   // deselect after drawing
+        this._update();
     }
 
-    // ------------------------------------------------------------------
-    //  Inline text input
-    // ------------------------------------------------------------------
+    undo() { this._step(this.undoStack, this.redoStack); }
 
-    _showTextInput(screenX, screenY, dataCoords) {
-        // Remove any existing input first
-        if (this._textInput) this._removeTextInput();
+    redo() { this._step(this.redoStack, this.undoStack); }
 
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'annotation-text-input';
-        input.style.position = 'fixed';
-        input.style.left = screenX + 'px';
-        input.style.top = screenY + 'px';
-        input.style.zIndex = '60';
-        input.style.fontSize = this.config.defaults.text_size + 'px';
-        input.style.color = this.config.defaults.text_color;
-        input.placeholder = 'Type annotation…';
-        document.body.appendChild(input);
-        input.focus();
-
-        this._textInput = input;
-        this._textInputDataCoords = dataCoords;
-
-        const commit = () => {
-            const text = input.value.trim();
-            if (text) {
-                this._commitText(this._textInputDataCoords, text);
-            }
-            this._removeTextInput();
-            this.selectTool(null);
-        };
-
-        input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') { e.preventDefault(); commit(); }
-            if (e.key === 'Escape') { this._removeTextInput(); this.selectTool(null); }
-        });
-        input.addEventListener('blur', commit);
+    _step(from, to) {
+        if (!from.length) return;
+        this._cancel();
+        to.push(this.annotations);
+        this.annotations = from.pop();
+        this._store();
+        this._update();
     }
-
-    _removeTextInput() {
-        if (this._textInput && this._textInput.parentNode) {
-            this._textInput.parentNode.removeChild(this._textInput);
-        }
-        this._textInput = null;
-        this._textInputDataCoords = null;
-    }
-
-    // ------------------------------------------------------------------
-    //  Annotation creation helpers
-    // ------------------------------------------------------------------
-
-    _commitText(position, text) {
-        this.addAnnotation(new TextAnnotation(null, position, text, {
-            color: this.config.defaults.text_color,
-            size: this.config.defaults.text_size,
-            fontFamily: this.config.defaults.font_family,
-            createdAtZoom: this._getCurrentZoom(),
-        }));
-    }
-
-    _commitArrow(start, end) {
-        this.addAnnotation(new ArrowAnnotation(null, start, end, {
-            color: this.config.defaults.stroke_color,
-            width: this.config.defaults.stroke_width,
-        }));
-    }
-
-    _commitCircle(center, radius) {
-        this.addAnnotation(new CircleAnnotation(null, center, radius, {
-            strokeColor: this.config.defaults.stroke_color,
-            strokeWidth: this.config.defaults.stroke_width,
-            fillColor: this.config.defaults.stroke_color,
-            fillOpacity: this.config.defaults.fill_opacity,
-        }));
-    }
-
-    _commitRectangle(topLeft, bottomRight) {
-        this.addAnnotation(new RectangleAnnotation(null, topLeft, bottomRight, {
-            strokeColor: this.config.defaults.stroke_color,
-            strokeWidth: this.config.defaults.stroke_width,
-            fillColor: this.config.defaults.stroke_color,
-            fillOpacity: this.config.defaults.fill_opacity,
-        }));
-    }
-
-    // ------------------------------------------------------------------
-    //  Annotation storage
-    // ------------------------------------------------------------------
 
     addAnnotation(annotation) {
-        this.annotations.push(annotation);
-        this.updateAnnotationList();
-        this.redraw();
+        const [added] = this._read([annotation]);
+        this.change(() => this.annotations.push(added));
+        return added.id;
     }
 
-    deleteAnnotation(annotationId) {
-        if (this.selectedAnnotation && this.selectedAnnotation.id === annotationId) {
-            this.selectedAnnotation = null;
-            this._updateDeleteButton();
-        }
-        this.annotations = this.annotations.filter(a => a.id !== annotationId);
-        this.updateAnnotationList();
-        this.redraw();
+    deleteAnnotation(id) {
+        this.change(() => { this.annotations = this.annotations.filter((a) => a.id !== id); });
     }
 
     clearAnnotations() {
-        if (this.annotations.length === 0) return;
-        if (!confirm(`Delete all ${this.annotations.length} annotations?`)) return;
-        this.annotations = [];
-        this.selectedAnnotation = null;
-        this._updateDeleteButton();
-        this.updateAnnotationList();
-        this.redraw();
+        this.change(() => { this.annotations = []; });
     }
 
-    selectAnnotation(annotationId) {
-        this.selectedAnnotation = this.annotations.find(a => a.id === annotationId) || null;
-        this._updateDeleteButton();
-        this._highlightListItem();
-        this.redraw();
+    /** Replace all annotations with those of an exported file. */
+    loadAnnotations(list) {
+        const read = this._read(list);
+        this.change(() => { this.annotations = read; });
     }
 
-    _updateDeleteButton() {
-        const btn = document.querySelector(`#${this.containerId} [data-action="delete"]`);
-        if (btn) btn.disabled = !this.selectedAnnotation;
-    }
-
-    // ------------------------------------------------------------------
-    //  Annotation list  (sidebar UI)
-    // ------------------------------------------------------------------
-
-    updateAnnotationList() {
-        const list = document.querySelector(`#${this.containerId} .annotation-list-items`);
-        const count = document.querySelector(`#${this.containerId} .annotation-count`);
-        if (!list || !count) return;
-
-        count.textContent = this.annotations.length;
-        list.innerHTML = this.annotations.map(a => {
-            const label = a.type === 'text'
-                ? `Text: "${a.text.length > 20 ? a.text.substring(0, 20) + '…' : a.text}"`
-                : a.type.charAt(0).toUpperCase() + a.type.slice(1);
-            return `<div class="annotation-list-item" data-id="${a.id}">
-                <span class="annotation-list-label">${label}</span>
-                <button class="annotation-list-delete" data-id="${a.id}" title="Delete">×</button>
-            </div>`;
-        }).join('');
-
-        // Wire up per-item listeners
-        list.querySelectorAll('.annotation-list-item').forEach(item => {
-            item.addEventListener('click', () => this.selectAnnotation(item.dataset.id));
-        });
-        list.querySelectorAll('.annotation-list-delete').forEach(btn => {
-            btn.addEventListener('click', (e) => { e.stopPropagation(); this.deleteAnnotation(btn.dataset.id); });
-        });
-        this._highlightListItem();
-    }
-
-    _highlightListItem() {
-        document.querySelectorAll(`#${this.containerId} .annotation-list-item`).forEach(item => {
-            item.classList.toggle('selected', item.dataset.id === (this.selectedAnnotation?.id));
-        });
-    }
-
-    // ------------------------------------------------------------------
-    //  Canvas redraw  (the heart of the overlay approach)
-    // ------------------------------------------------------------------
-
-    redraw() {
-        const ctx = this.ctx;
-        const w = this.canvas.width / (window.devicePixelRatio || 1);
-        const h = this.canvas.height / (window.devicePixelRatio || 1);
-        ctx.clearRect(0, 0, w, h);
-
-        // Draw committed annotations
-        for (const a of this.annotations) {
-            const isSelected = this.selectedAnnotation && this.selectedAnnotation.id === a.id;
-            this._drawAnnotation(ctx, a, isSelected);
+    selectAnnotation(id) {
+        AnnotationWidget.current = this;
+        for (const other of AnnotationWidget.instances) {
+            if (other !== this && id && other.selectedId) other.selectAnnotation(null);
         }
-
-        // Draw in-progress preview
-        if (this.drawingState) {
-            this._drawPreview(ctx, this.drawingState);
-        }
-    }
-
-    _drawAnnotation(ctx, a, highlight) {
-        if (a.type === 'text')      this._drawText(ctx, a, highlight);
-        if (a.type === 'arrow')     this._drawArrow(ctx, a, highlight);
-        if (a.type === 'circle')    this._drawCircle(ctx, a, highlight);
-        if (a.type === 'rectangle') this._drawRectangle(ctx, a, highlight);
-    }
-
-    // ---- Text ----
-    _drawText(ctx, a, highlight) {
-        const [sx, sy] = this.dataToScreen(a.position.x, a.position.y);
-
-        // Scale font size relative to the zoom when the text was created
-        let fontSize = a.size;
-        if (a.createdAtZoom != null) {
-            const zoomDelta = this._getCurrentZoom() - a.createdAtZoom;
-            fontSize = a.size * Math.pow(2, zoomDelta);
-            fontSize = Math.max(4, Math.min(fontSize, 200));   // clamp
-        }
-
-        ctx.save();
-        ctx.font = `${a.fontWeight} ${fontSize}px ${a.fontFamily}`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-
-        // Background
-        if (a.backgroundColor || highlight) {
-            const metrics = ctx.measureText(a.text);
-            const pad = a.padding;
-            const bx = sx - pad;
-            const by = sy - pad;
-            const bw = metrics.width + pad * 2;
-            const bh = fontSize + pad * 2;
-            ctx.fillStyle = highlight ? 'rgba(25,118,210,0.15)' : a.backgroundColor;
-            ctx.fillRect(bx, by, bw, bh);
-            if (highlight) {
-                ctx.strokeStyle = '#1976d2';
-                ctx.lineWidth = 1.5;
-                ctx.strokeRect(bx, by, bw, bh);
-            }
-        }
-
-        ctx.fillStyle = a.color;
-        ctx.fillText(a.text, sx, sy);
-        ctx.restore();
-    }
-
-    // ---- Arrow ----
-    _drawArrow(ctx, a, highlight) {
-        const [sx, sy] = this.dataToScreen(a.start.x, a.start.y);
-        const [ex, ey] = this.dataToScreen(a.end.x, a.end.y);
-
-        ctx.save();
-        ctx.strokeStyle = a.color;
-        ctx.lineWidth = highlight ? a.width + 2 : a.width;
-        ctx.lineCap = 'round';
-
-        if (highlight) {
-            ctx.shadowColor = '#1976d2';
-            ctx.shadowBlur = 6;
-        }
-
-        // Shaft
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(ex, ey);
-        ctx.stroke();
-
-        // Arrowhead
-        const angle = Math.atan2(ey - sy, ex - sx);
-        const headLen = a.arrowheadSize;
-        ctx.fillStyle = a.color;
-        ctx.beginPath();
-        ctx.moveTo(ex, ey);
-        ctx.lineTo(ex - headLen * Math.cos(angle - Math.PI / 6), ey - headLen * Math.sin(angle - Math.PI / 6));
-        ctx.lineTo(ex - headLen * Math.cos(angle + Math.PI / 6), ey - headLen * Math.sin(angle + Math.PI / 6));
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-    }
-
-    // ---- Circle ----
-    _drawCircle(ctx, a, highlight) {
-        const [cx, cy] = this.dataToScreen(a.center.x, a.center.y);
-        // Convert data-space radius to screen pixels
-        const [ex, ey] = this.dataToScreen(a.center.x + a.radius, a.center.y);
-        const screenRadius = Math.hypot(ex - cx, ey - cy);
-
-        ctx.save();
-        if (highlight) { ctx.shadowColor = '#1976d2'; ctx.shadowBlur = 6; }
-
-        // Fill
-        ctx.beginPath();
-        ctx.arc(cx, cy, screenRadius, 0, Math.PI * 2);
-        ctx.fillStyle = this._withAlpha(a.fillColor, a.fillOpacity);
-        ctx.fill();
-
-        // Stroke
-        ctx.strokeStyle = a.strokeColor;
-        ctx.lineWidth = highlight ? a.strokeWidth + 2 : a.strokeWidth;
-        ctx.stroke();
-        ctx.restore();
-    }
-
-    // ---- Rectangle ----
-    _drawRectangle(ctx, a, highlight) {
-        const [x1, y1] = this.dataToScreen(a.topLeft.x, a.topLeft.y);
-        const [x2, y2] = this.dataToScreen(a.bottomRight.x, a.bottomRight.y);
-        const rx = Math.min(x1, x2);
-        const ry = Math.min(y1, y2);
-        const rw = Math.abs(x2 - x1);
-        const rh = Math.abs(y2 - y1);
-
-        ctx.save();
-        if (highlight) { ctx.shadowColor = '#1976d2'; ctx.shadowBlur = 6; }
-
-        ctx.fillStyle = this._withAlpha(a.fillColor, a.fillOpacity);
-        ctx.fillRect(rx, ry, rw, rh);
-        ctx.strokeStyle = a.strokeColor;
-        ctx.lineWidth = highlight ? a.strokeWidth + 2 : a.strokeWidth;
-        ctx.strokeRect(rx, ry, rw, rh);
-        ctx.restore();
-    }
-
-    // ---- Drawing preview (dashed) ----
-    _drawPreview(ctx, state) {
-        const { tool, startData, currentData } = state;
-        const [sx, sy] = this.dataToScreen(startData.x, startData.y);
-        const [cx, cy] = this.dataToScreen(currentData.x, currentData.y);
-
-        ctx.save();
-        ctx.setLineDash([6, 4]);
-        ctx.strokeStyle = this.config.defaults.stroke_color;
-        ctx.lineWidth = this.config.defaults.stroke_width;
-        ctx.globalAlpha = 0.6;
-
-        if (tool === 'arrow') {
-            ctx.beginPath();
-            ctx.moveTo(sx, sy);
-            ctx.lineTo(cx, cy);
-            ctx.stroke();
-            // Preview arrowhead
-            const angle = Math.atan2(cy - sy, cx - sx);
-            const headLen = 10;
-            ctx.setLineDash([]);
-            ctx.fillStyle = this.config.defaults.stroke_color;
-            ctx.beginPath();
-            ctx.moveTo(cx, cy);
-            ctx.lineTo(cx - headLen * Math.cos(angle - Math.PI / 6), cy - headLen * Math.sin(angle - Math.PI / 6));
-            ctx.lineTo(cx - headLen * Math.cos(angle + Math.PI / 6), cy - headLen * Math.sin(angle + Math.PI / 6));
-            ctx.closePath();
-            ctx.fill();
-        } else if (tool === 'circle') {
-            const r = Math.hypot(cx - sx, cy - sy);
-            ctx.beginPath();
-            ctx.arc(sx, sy, r, 0, Math.PI * 2);
-            ctx.fillStyle = this._withAlpha(this.config.defaults.stroke_color, this.config.defaults.fill_opacity * 0.5);
-            ctx.fill();
-            ctx.stroke();
-        } else if (tool === 'rectangle') {
-            const rx = Math.min(sx, cx);
-            const ry = Math.min(sy, cy);
-            const rw = Math.abs(cx - sx);
-            const rh = Math.abs(cy - sy);
-            ctx.fillStyle = this._withAlpha(this.config.defaults.stroke_color, this.config.defaults.fill_opacity * 0.5);
-            ctx.fillRect(rx, ry, rw, rh);
-            ctx.strokeRect(rx, ry, rw, rh);
-        }
-
-        ctx.restore();
+        this.selectedId = id;
+        this._update();
     }
 
     // ------------------------------------------------------------------
-    //  Color helpers
+    //  Files and storage
     // ------------------------------------------------------------------
-
-    _hexToRgba(hex) {
-        const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-        return m ? { r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) } : { r: 0, g: 0, b: 0 };
-    }
-
-    _withAlpha(hex, alpha) {
-        const { r, g, b } = this._hexToRgba(hex);
-        return `rgba(${r},${g},${b},${alpha})`;
-    }
-
-    // ------------------------------------------------------------------
-    //  Actions  (delete / clear / export / import)
-    // ------------------------------------------------------------------
-
-    handleAction(action) {
-        if (action === 'delete' && this.selectedAnnotation) {
-            this.deleteAnnotation(this.selectedAnnotation.id);
-        } else if (action === 'clear') {
-            this.clearAnnotations();
-        } else if (action === 'export') {
-            this.exportAnnotations();
-        } else if (action === 'import') {
-            const input = document.getElementById(`${this.containerId}-import-file`);
-            if (input) input.click();
-        }
-    }
 
     exportAnnotations() {
-        const payload = {
-            version: '1.0',
-            created: new Date().toISOString(),
-            annotations: this.annotations.map(a => a.toJSON()),
+        const contents = {
+            version: '1.0', created: new Date().toISOString(), annotations: this.annotations,
         };
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `annotations-${Date.now()}.json`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        const url = URL.createObjectURL(
+            new Blob([JSON.stringify(contents, null, 2)], { type: 'application/json' })
+        );
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = this.config.features.export_filename ?? `annotations-${Date.now()}.json`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    handleImport(e) {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-            try {
-                const data = JSON.parse(ev.target.result);
-                if (data.annotations) this.loadAnnotations(data.annotations);
-            } catch (err) {
-                console.error('Annotation import failed', err);
-                alert('Failed to import annotations: ' + err.message);
-            }
-        };
-        reader.readAsText(file);
-        // Reset file input so importing the same file again works
-        e.target.value = '';
-    }
-
-    loadAnnotations(annotationData) {
-        this.annotations = [];
-        for (const d of annotationData) {
-            let a;
-            if (d.type === 'text')      a = new TextAnnotation(d.id, d.position, d.text, d);
-            if (d.type === 'arrow')     a = new ArrowAnnotation(d.id, d.start, d.end, d);
-            if (d.type === 'circle')    a = new CircleAnnotation(d.id, d.center, d.radius, d);
-            if (d.type === 'rectangle') a = new RectangleAnnotation(d.id, d.topLeft, d.bottomRight, d);
-            if (a) this.annotations.push(a);
+    async importFile(file) {
+        try {
+            this.loadAnnotations(JSON.parse(await file.text()).annotations);
+            this._showMessage('');
+        } catch (error) {
+            this._showMessage(`${file.name} could not be loaded: ${error.message}.`);
         }
-        this.updateAnnotationList();
+    }
+
+    get _storageKey() {
+        const { persist } = this.config.features;
+        const name = typeof persist === 'string' ? persist : `${location.pathname}#${this.containerId}`;
+        return `datamapplot-annotations:${name}`;
+    }
+
+    _stored() {
+        if (!this.config.features.persist) return null;
+        try {
+            const stored = JSON.parse(localStorage.getItem(this._storageKey));
+            if (stored) this._read(stored);
+            return stored;
+        } catch (error) {
+            console.warn('The stored annotations could not be read', error);
+            return null;
+        }
+    }
+
+    _store() {
+        if (!this.config.features.persist) return;
+        try {
+            localStorage.setItem(this._storageKey, JSON.stringify(this.annotations));
+        } catch (error) {
+            this._showMessage('The annotations could not be stored in this browser.');
+        }
+    }
+
+    // ------------------------------------------------------------------
+    //  The panel
+    // ------------------------------------------------------------------
+
+    _createPanel() {
+        const { tools, features } = this.config;
+        const button = (action, title, icon = action) => `
+            <button class="dmp-button icon" data-action="${action}" title="${title}">${widgetIcons[icon]}</button>`;
+        this.container.innerHTML = `
+            <div class="dmp-heading"><span>Annotations</span>
+                <div class="dmp-row">
+                    ${button('undo', 'Undo')}${button('redo', 'Redo')}
+                    ${features.import ? button('import', 'Load from a file', 'upload') : ''}
+                    ${features.export ? button('export', 'Save to a file', 'download') : ''}
+                </div>
+            </div>
+            <div class="dmp-segments annotation-tools">
+                ${Object.entries(AnnotationWidget.TYPES).filter(([type]) => tools[type]).map(([type, { title }]) => `
+                    <button class="dmp-button" data-tool="${type}" title="${title}" aria-pressed="false">${widgetIcons[type]}</button>`).join('')}
+            </div>
+            <div class="dmp-row annotation-style">
+                <div class="annotation-palette"></div>
+                <span class="dmp-muted"></span>
+                <input type="range">
+            </div>
+            <div class="dmp-list dmp-scroll annotation-list"></div>
+            <div class="dmp-text annotation-message" style="display:none"></div>
+            <input type="file" accept=".json,application/json" style="display:none">`;
+
+        const find = (selector) => this.container.querySelector(selector);
+        this.parts = {
+            style: find('.annotation-style'), palette: find('.annotation-palette'),
+            sizeLabel: find('.annotation-style > span'), size: find('input[type="range"]'),
+            list: find('.annotation-list'), message: find('.annotation-message'),
+            file: find('input[type="file"]'),
+        };
+        const actions = {
+            undo: () => this.undo(),
+            redo: () => this.redo(),
+            import: () => this.parts.file.click(),
+            export: () => this.exportAnnotations(),
+        };
+        this.container.addEventListener('click', (event) => {
+            const clicked = event.target.closest('button');
+            if (!clicked) return;
+            AnnotationWidget.current = this;
+            const { action, tool } = clicked.dataset;
+            if (action) actions[action]();
+            if (tool) this.selectTool(tool === this.tool ? null : tool);
+        });
+        this.parts.file.addEventListener('change', () => {
+            const [file] = this.parts.file.files;
+            if (file) this.importFile(file);
+            this.parts.file.value = '';  // so that the same file can be loaded again
+        });
+
+        for (const color of this.palette) {
+            const swatch = document.createElement('button');
+            swatch.className = 'dmp-swatch';
+            swatch.title = color;
+            swatch.style.backgroundColor = color;
+            swatch.addEventListener('click', () => this.change(() => this._setStyle({ color })));
+            this.parts.palette.append(swatch);
+        }
+        // One step to undo for all sizes until the slider is released
+        let before = null;
+        this.parts.size.addEventListener('input', () => {
+            before ??= structuredClone(this.annotations);
+            this._setStyle({ size: Number(this.parts.size.value) });
+            this.redraw();
+        });
+        this.parts.size.addEventListener('change', () => {
+            if (before) this._commit(before);
+            before = null;
+        });
+    }
+
+    /** The color and size of the selected annotation, or of the next one. */
+    _getStyle() {
+        const a = this.selected;
+        const type = a?.type ?? this.tool;
+        if (!type) return null;
+        const { style } = this;
+        if (type === 'text') return { type, color: a?.color ?? style.textColor, size: a?.size ?? style.textSize };
+        return {
+            type,
+            color: a?.strokeColor ?? a?.color ?? style.strokeColor,
+            size: a?.strokeWidth ?? a?.width ?? style.strokeWidth,
+        };
+    }
+
+    /** Set it, also for the annotations that come next. */
+    _setStyle({ color, size }) {
+        const { style, selected } = this;
+        const type = selected?.type ?? this.tool;
+        const set = (target, names, value) => {
+            if (target && value !== undefined) for (const name of names) target[name] = value;
+        };
+        if (type === 'text') {
+            set(style, ['textColor'], color);
+            set(style, ['textSize'], size);
+            set(selected, ['color'], color);
+            set(selected, ['size'], size);
+        } else if (type) {
+            set(style, ['strokeColor'], color);
+            set(style, ['strokeWidth'], size);
+            const isArrow = type === 'arrow';
+            set(selected, isArrow ? ['color'] : ['strokeColor', 'fillColor'], color);
+            set(selected, isArrow ? ['width'] : ['strokeWidth'], size);
+        }
+        if (selected) selected.modified = Date.now();
+    }
+
+    _showMessage(text) {
+        if (!this.parts) return;
+        this.parts.message.textContent = text;
+        this.parts.message.style.display = text ? '' : 'none';
+    }
+
+    /** Bring the panel and the canvas up to date. */
+    _update() {
+        if (!this.selected) this.selectedId = null;
+        this.redraw();
+        if (this.readOnly) return;
+        const { parts } = this;
+        const setDisabled = (action, disabled) => {
+            const button = this.container.querySelector(`[data-action="${action}"]`);
+            if (button) button.disabled = disabled;
+        };
+        setDisabled('undo', !this.undoStack.length);
+        setDisabled('redo', !this.redoStack.length);
+        setDisabled('export', !this.annotations.length);
+        for (const button of this.container.querySelectorAll('[data-tool]')) {
+            const isActive = button.dataset.tool === this.tool;
+            button.classList.toggle('active', isActive);
+            button.setAttribute('aria-pressed', isActive);
+        }
+
+        const style = this._getStyle();
+        parts.style.style.display = style ? '' : 'none';
+        if (style) {
+            const isText = style.type === 'text';
+            parts.sizeLabel.textContent = isText ? 'Size' : 'Width';
+            Object.assign(parts.size, isText ? { min: 8, max: 72 } : { min: 1, max: 12 });
+            parts.size.step = isText ? 1 : 0.5;
+            parts.size.value = style.size;
+            for (const swatch of parts.palette.children) {
+                swatch.classList.toggle('active', swatch.title === style.color);
+            }
+        }
+
+        parts.list.style.display = this.annotations.length ? '' : 'none';
+        parts.list.replaceChildren(...this.annotations.map((a) => {
+            const { title } = AnnotationWidget.TYPES[a.type];
+            const row = document.createElement('div');
+            row.className = 'dmp-row';
+            row.classList.toggle('active', a.id === this.selectedId);
+            row.innerHTML = `${widgetIcons[a.type]}
+                <button class="dmp-grow annotation-name"></button>
+                <button class="dmp-button icon danger" title="Delete">${widgetIcons.close}</button>`;
+            const [, name, remove] = row.children;
+            name.textContent = a.type === 'text' ? a.text : title;
+            name.addEventListener('click', () => {
+                this.selectTool(null);
+                this.selectAnnotation(a.id);
+                this._bringIntoView(a);
+            });
+            remove.addEventListener('click', () => this.deleteAnnotation(a.id));
+            return row;
+        }));
+    }
+
+    _bringIntoView(a) {
+        const [x, y] = this._toScreen(a[AnnotationWidget.TYPES[a.type].points[0]]);
+        if (x > 0 && y > 0 && x < this.canvas.clientWidth && y < this.canvas.clientHeight) return;
+        const p = a[AnnotationWidget.TYPES[a.type].points[0]];
+        this.datamap.setViewState({ ...this.datamap.getViewState(), longitude: p.x, latitude: p.y });
+        this.redraw();
+    }
+
+    selectTool(tool) {
+        AnnotationWidget.current = this;
+        this._cancel();
+        if (tool) {
+            for (const other of AnnotationWidget.instances) {
+                if (other !== this && other.tool) other.selectTool(null);
+            }
+            this.selectAnnotation(null);
+        }
+        this.tool = tool;
+        this.datamap.setInputMode(this.containerId, tool ? { cursor: 'crosshair' } : null);
+        if (!this._events.signal.aborted) this._update();
+    }
+
+    /** Give up what is being drawn, moved or written. */
+    _cancel() {
+        this.editor?.close(false);
+        if (this.gesture?.before) this.annotations = this.gesture.before;
+        const wasBusy = !!(this.gesture || this.draft);
+        this.gesture = null;
+        this.draft = null;
+        this.snapped = null;
+        return wasBusy;
+    }
+
+    // ------------------------------------------------------------------
+    //  Positions
+    // ------------------------------------------------------------------
+
+    _toScreen({ x, y }) {
+        return this.datamap.getViewport()?.project([x, y]) ?? [0, 0];
+    }
+
+    _toData([sx, sy]) {
+        const [x, y] = this.datamap.getViewport().unproject([sx, sy]);
+        return { x, y };
+    }
+
+    _eventPosition(event) {
+        const { left, top } = this.canvas.getBoundingClientRect();
+        return [event.clientX - left, event.clientY - top];
+    }
+
+    /** The data position for a place on the screen: that of a point near it, if asked for. */
+    _snap(place) {
+        const { snap_to_points: isOn, snap_distance: distance } = this.config.features;
+        const points = this.datamap.pointLayer?.props.data.attributes?.getPosition.value;
+        this.snapped = null;
+        if (isOn && points) {
+            const a = this._toData([place[0] - distance, place[1] - distance]);
+            const b = this._toData([place[0] + distance, place[1] + distance]);
+            const [left, right] = [Math.min(a.x, b.x), Math.max(a.x, b.x)];
+            const [low, high] = [Math.min(a.y, b.y), Math.max(a.y, b.y)];
+            let nearest = distance;
+            for (let i = 0; i < points.length; i += 2) {
+                const x = points[i];
+                const y = points[i + 1];
+                if (x < left || x > right || y < low || y > high) continue;
+                const [sx, sy] = this._toScreen({ x, y });
+                const d = Math.hypot(sx - place[0], sy - place[1]);
+                if (d <= nearest) [nearest, this.snapped] = [d, { x, y }];
+            }
+        }
+        return this.snapped ? { ...this.snapped } : this._toData(place);
+    }
+
+    /** The radius on the screen of a circle, and back. */
+    _pixelsPerUnit(center) {
+        return Math.abs(this._toScreen({ x: center.x + 1, y: center.y })[0] - this._toScreen(center)[0]);
+    }
+
+    _textBox(a) {
+        const zoom = this.datamap.getViewState().zoom;
+        const scale = a.createdAtZoom == null ? 1 : 2 ** (zoom - a.createdAtZoom);
+        const size = Math.max(4, Math.min(a.size * scale, 200));
+        const font = `${a.fontWeight} ${size}px ${a.fontFamily}`;
+        const lines = a.text.split('\n');
+        this.ctx.font = font;
+        const w = Math.max(...lines.map((line) => this.ctx.measureText(line).width));
+        const h = size * 1.2 * lines.length;
+        let [x, y] = this._toScreen(a.position);
+        x += a.offset?.x ?? 0;
+        y += a.offset?.y ?? 0;
+        if (a.align === 'center') { x -= w / 2; y -= h / 2; }
+        return { x, y, w, h, size, scale, font, lines };
+    }
+
+    /** The places by which an annotation can be resized: [name, x, y]. */
+    _handles(a) {
+        if (a.type === 'arrow') return ['start', 'end'].map((name) => [name, ...this._toScreen(a[name])]);
+        if (a.type === 'circle') {
+            const [x, y] = this._toScreen(a.center);
+            const r = a.radius * this._pixelsPerUnit(a.center);
+            return [['radius', x + r, y], ['radius', x - r, y], ['radius', x, y + r], ['radius', x, y - r]];
+        }
+        if (a.type === 'rectangle') {
+            const [x1, y1] = this._toScreen(a.topLeft);
+            const [x2, y2] = this._toScreen(a.bottomRight);
+            return [
+                [['topLeft', 'topLeft'], x1, y1], [['bottomRight', 'bottomRight'], x2, y2],
+                [['topLeft', 'bottomRight'], x1, y2], [['bottomRight', 'topLeft'], x2, y1],
+            ];
+        }
+        const { x, y, w, h } = this._textBox(a);
+        return [['size', x + w + a.padding, y + h + a.padding]];
+    }
+
+    /** 'edge' or 'inside' if a place is on an annotation. */
+    _hit(a, [px, py], slop) {
+        if (a.type === 'text') {
+            const { x, y, w, h } = this._textBox(a);
+            const near = px > x - slop && px < x + w + slop && py > y - slop && py < y + h + slop;
+            return near && 'edge';
+        }
+        if (a.type === 'arrow') {
+            const [x1, y1] = this._toScreen(a.start);
+            const [x2, y2] = this._toScreen(a.end);
+            const [dx, dy] = [x2 - x1, y2 - y1];
+            const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy || 1)));
+            return Math.hypot(px - x1 - t * dx, py - y1 - t * dy) <= slop + a.width / 2 && 'edge';
+        }
+        let distance;  // to the outline, negative inside
+        if (a.type === 'circle') {
+            const [x, y] = this._toScreen(a.center);
+            distance = Math.hypot(px - x, py - y) - a.radius * this._pixelsPerUnit(a.center);
+        } else {
+            const [x1, y1] = this._toScreen(a.topLeft);
+            const [x2, y2] = this._toScreen(a.bottomRight);
+            const dx = Math.abs(px - (x1 + x2) / 2) - Math.abs(x2 - x1) / 2;
+            const dy = Math.abs(py - (y1 + y2) / 2) - Math.abs(y2 - y1) / 2;
+            distance = Math.max(dx, dy);
+        }
+        if (Math.abs(distance) <= slop + a.strokeWidth / 2) return 'edge';
+        return distance < 0 && a.fillOpacity > 0 && 'inside';
+    }
+
+    /** What is at a place: a handle of the selected annotation, or an annotation. */
+    _find(place, isTouch) {
+        const slop = isTouch ? 14 : 6;
+        const { selected } = this;
+        if (selected) {
+            const handle = this._handles(selected)
+                .find(([, x, y]) => Math.hypot(x - place[0], y - place[1]) <= slop + 2);
+            if (handle) return { annotation: selected, handle: handle[0] };
+            // The selected annotation can be moved from within, over all others
+            if (this._hit(selected, place, slop)) return { annotation: selected, part: 'edge' };
+        }
+        let inside = null;
+        for (const annotation of [...this.annotations].reverse()) {
+            const part = this._hit(annotation, place, slop);
+            if (part === 'edge') return { annotation, part };
+            if (part) inside ??= { annotation, part };
+        }
+        return inside;
+    }
+
+    // ------------------------------------------------------------------
+    //  Pointer and keyboard
+    // ------------------------------------------------------------------
+
+    _listen() {
+        const { signal } = this._events;
+        // On the window and capturing, to be asked before the map
+        const on = (type, handler) => window.addEventListener(type, handler.bind(this), { capture: true, signal });
+        on('pointerdown', this._pointerDown);
+        on('pointermove', this._pointerMove);
+        on('pointerup', this._pointerUp);
+        on('pointercancel', this._pointerCancel);
+        on('keydown', this._keyDown);
+    }
+
+    _pointerDown(event) {
+        if (event.target !== this.datamap.deckgl.canvas || !event.isPrimary || event.button !== 0) return;
+        if (this.datamap.isInputTaken(this.containerId)) return;
+        if (this.editor) {
+            // A click elsewhere is the end of writing, and nothing else
+            this.editor.close(true);
+            event.stopImmediatePropagation();
+            return;
+        }
+        const place = this._eventPosition(event);
+        const gesture = { pointerId: event.pointerId, from: place, last: place, moved: false };
+        const found = this.tool ? null : this._find(place, event.pointerType === 'touch');
+
+        if (this.tool) {
+            gesture.kind = 'draw';
+            if (this.tool !== 'text') gesture.origin = this._snap(place);
+        } else if (found && (found.handle || found.part === 'edge')) {
+            const { annotation, handle } = found;
+            const { lastTap } = this;
+            Object.assign(gesture, {
+                kind: handle ? 'resize' : 'move', handle,
+                before: structuredClone(this.annotations),
+                original: structuredClone(annotation),
+                isDouble: lastTap?.id === annotation.id && event.timeStamp - lastTap.time < 400,
+            });
+            this.selectAnnotation(annotation.id);
+        } else {
+            // It may be a click, on nothing or inside a shape; else the map is panned
+            this.gesture = { ...gesture, kind: 'tap', inside: found?.annotation };
+            return;
+        }
+        this.gesture = gesture;
+        event.stopImmediatePropagation();
+        try { event.target.setPointerCapture(event.pointerId); } catch { /* not a real pointer */ }
+    }
+
+    _pointerMove(event) {
+        const { gesture } = this;
+        const place = this._eventPosition(event);
+        if (!gesture) {
+            if (event.pointerType !== 'touch' && !event.buttons) this._showCursor(event, place);
+            return;
+        }
+        if (event.pointerId !== gesture.pointerId) return;
+        const distance = Math.hypot(place[0] - gesture.from[0], place[1] - gesture.from[1]);
+        if (distance > 4) gesture.moved = true;
+        if (gesture.kind === 'tap') return;
+        event.stopImmediatePropagation();
+        if (!gesture.moved) return;
+        if (gesture.kind === 'draw') this._draw(gesture, place);
+        else if (gesture.kind === 'move') this._move(gesture, place);
+        else this._resize(gesture, place);
+        this.redraw();
+    }
+
+    _pointerUp(event) {
+        const { gesture } = this;
+        if (!gesture || event.pointerId !== gesture.pointerId) return;
+        const { kind, moved } = gesture;
+        this.gesture = null;
+        if (kind === 'tap') {
+            if (!moved) this._tap(gesture);
+            return;
+        }
+        event.stopImmediatePropagation();
+        this.snapped = null;
+
+        if (kind === 'draw') {
+            const { draft, tool } = this;
+            this.draft = null;
+            if (tool === 'text') {
+                if (!moved) this._write(gesture.from);
+            } else if (draft) {
+                this.selectTool(null);
+                this.change(() => this.annotations.push(draft));
+                this.selectAnnotation(draft.id);
+            }
+        } else if (moved) {
+            this.selected.modified = Date.now();
+            this._commit(gesture.before);
+        } else if (gesture.isDouble && this.selected.type === 'text') {
+            this._write(null, this.selected);
+        } else {
+            this.lastTap = { id: this.selectedId, time: event.timeStamp };
+        }
+        this.redraw();
+    }
+
+    _pointerCancel(event) {
+        if (event.pointerId !== this.gesture?.pointerId) return;
+        this._cancel();
+        this._update();
+    }
+
+    /** A click inside a shape selects it, unless there is a point to click on. */
+    _tap({ inside, from: [x, y] }) {
+        if (inside) {
+            const { deckgl } = this.datamap;
+            const picked = deckgl.pickObject({ x, y, radius: deckgl.props.pickingRadius || 0 });
+            if (picked?.index >= 0) return;
+        }
+        if (inside || this.selectedId) this.selectAnnotation(inside?.id ?? null);
+    }
+
+    _showCursor(event, place) {
+        if (this.tool) return;
+        const found = event.target === this.datamap.deckgl.canvas
+            && !this.datamap.isInputTaken(this.containerId) && this._find(place);
+        let cursor = null;
+        if (found?.handle) cursor = this.selected.type === 'arrow' ? 'crosshair' : 'nwse-resize';
+        else if (found?.part === 'edge') cursor = 'move';
+        if (cursor === (this._cursor ?? null)) return;
+        this._cursor = cursor;
+        this.datamap.setInputMode(this.containerId, cursor && { cursor, pan: true });
+    }
+
+    _draw({ origin }, place) {
+        const { tool } = this;
+        if (tool === 'text') return;
+        const to = tool === 'circle' ? this._toData(place) : this._snap(place);
+        const id = this.draft?.id ?? this._newId();
+        if (tool === 'arrow') this.draft = this._new(tool, { id, start: origin, end: to });
+        if (tool === 'rectangle') this.draft = this._new(tool, { id, topLeft: origin, bottomRight: to });
+        if (tool === 'circle') this.draft = this._new(tool, { id, center: origin, radius: this._radius(origin, place) });
+    }
+
+    _radius(center, [px, py]) {
+        const [x, y] = this._toScreen(center);
+        return Math.max(1, Math.hypot(px - x, py - y)) / this._pixelsPerUnit(center);
+    }
+
+    _move({ from, original }, place) {
+        const { points } = AnnotationWidget.TYPES[original.type];
+        const [dx, dy] = [place[0] - from[0], place[1] - from[1]];
+        const { selected } = this;
+        for (const name of points) {
+            const [x, y] = this._toScreen(original[name]);
+            // With two points, snapping each would change the shape
+            const moved = [x + dx, y + dy];
+            selected[name] = points.length === 1 ? this._snap(moved) : this._toData(moved);
+        }
+    }
+
+    _resize({ handle, original }, place) {
+        const { selected } = this;
+        if (handle === 'radius') {
+            selected.radius = this._radius(original.center, place);
+        } else if (handle === 'size') {
+            const { x, y, w, h, scale } = this._textBox(original);
+            const [cx, cy] = original.align === 'center' ? [x + w / 2, y + h / 2] : [x, y];
+            const grown = Math.hypot(Math.max(1, place[0] - cx), Math.max(1, place[1] - cy))
+                / Math.hypot(x + w + original.padding - cx, y + h + original.padding - cy);
+            const size = Math.max(6, Math.min(original.size * scale * grown, 200)) / scale;
+            selected.size = Math.round(size * 10) / 10;
+        } else if (Array.isArray(handle)) {
+            // A corner: x from one point and y from the other
+            const to = this._snap(place);
+            selected[handle[0]].x = to.x;
+            selected[handle[1]].y = to.y;
+        } else {
+            selected[handle] = this._snap(place);
+        }
+    }
+
+    _keyDown(event) {
+        if (AnnotationWidget.current !== this) return;
+        if (event.target.closest?.('input:not([type="range"]), textarea, select, [contenteditable]')) return;
+        const key = event.key.toLowerCase();
+        const command = event.metaKey || event.ctrlKey;
+        let action = null;
+        if (key === 'escape') {
+            if (this.gesture?.before || this.draft) action = () => { this._cancel(); this._update(); };
+            else if (this.tool) action = () => this.selectTool(null);
+            else if (this.selectedId) action = () => this.selectAnnotation(null);
+        } else if (command && key === 'z') {
+            if (event.shiftKey ? this.redoStack.length : this.undoStack.length) {
+                action = () => (event.shiftKey ? this.redo() : this.undo());
+            }
+        } else if (command && key === 'y') {
+            if (this.redoStack.length) action = () => this.redo();
+        } else if ((key === 'delete' || key === 'backspace') && this.selectedId && !this.gesture) {
+            action = () => this.deleteAnnotation(this.selectedId);
+        }
+        if (!action) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        action();
+    }
+
+    // ------------------------------------------------------------------
+    //  Writing text
+    // ------------------------------------------------------------------
+
+    /**
+     * Open a text field on the map.
+     * @param {Array|null} place  Where a new text is to be.
+     * @param {Object} existing  The text to edit instead.
+     */
+    _write(place, existing = null) {
+        const annotation = existing ?? this._new('text', {
+            position: this._snap(place), text: '', createdAtZoom: this.datamap.getViewState().zoom,
+        });
+        this.snapped = null;
+        const field = document.createElement('textarea');
+        field.className = 'annotation-text-input';
+        field.rows = 1;
+        field.value = annotation.text;
+        field.setAttribute('aria-label', 'Text of the annotation');
+        field.style.color = annotation.color;
+
+        const position = () => {
+            const box = this._textBox({ ...annotation, text: field.value || ' ' });
+            const { left, top } = this.canvas.getBoundingClientRect();
+            field.style.font = box.font;
+            field.style.lineHeight = '1.2';
+            field.style.width = `${Math.max(box.w + box.size, 6 * box.size)}px`;
+            field.style.height = `${box.h}px`;
+            field.style.left = `${left + box.x - 5}px`;  // its border and padding
+            field.style.top = `${top + box.y - 3}px`;
+        };
+        // Removing the field makes it lose the focus, so this can be called again
+        let isOpen = true;
+        const close = (save) => {
+            if (!isOpen) return;
+            isOpen = false;
+            this.editor = null;
+            field.remove();
+            const text = field.value.trim();
+            if (!existing) this.selectTool(null);
+            if (!save || (!text && !existing)) { this._update(); return; }
+            this.change(() => {
+                if (!text) this.annotations = this.annotations.filter((a) => a.id !== annotation.id);
+                else if (!existing) this.annotations.push({ ...annotation, text });
+                else if (text !== existing.text) Object.assign(existing, { text, modified: Date.now() });
+            });
+            if (text) this.selectAnnotation(annotation.id);
+        };
+        field.addEventListener('input', position);
+        field.addEventListener('blur', () => close(true));
+        field.addEventListener('keydown', (event) => {
+            event.stopPropagation();
+            if (event.isComposing) return;
+            if (event.key === 'Escape') close(false);
+            if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); close(true); }
+        });
+        this.editor = { id: annotation.id, close, position };
+        document.body.append(field);
+        position();
+        field.focus({ preventScroll: true });
+        field.select();
         this.redraw();
     }
 
     // ------------------------------------------------------------------
-    //  Cleanup
+    //  Drawing
     // ------------------------------------------------------------------
 
-    destroy() {
-        // Remove canvas
-        if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
+    _createCanvas() {
+        this.canvas = document.createElement('canvas');
+        this.canvas.className = 'annotation-overlay-canvas';
+        this.datamap.container.append(this.canvas);
+        this.ctx = this.canvas.getContext('2d');
+        this._resizeObserver = new ResizeObserver(() => this.redraw());
+        this._resizeObserver.observe(this.datamap.container);
+    }
 
-        // Disconnect resize observer
-        if (this._resizeObserver) this._resizeObserver.disconnect();
-
-        // Unregister view-state listener
-        this.datamap.offViewStateChange(this._viewStateListenerId);
-
-        // Restore deck.gl controller
-        this.datamap.deckgl.setProps({
-            controller: { scrollZoom: { speed: this.datamap.scrollZoomSpeed ?? 0.01, smooth: true }, dragPan: true, dragRotate: true },
-            getCursor: ({ isDragging }) => isDragging ? 'grabbing' : 'grab',
+    /** Draw everything, in the next frame. */
+    redraw() {
+        this._frame ??= requestAnimationFrame(() => {
+            this._frame = null;
+            this._paint();
         });
+    }
 
-        // Remove window listeners
-        window.removeEventListener('mousedown', this._onMouseDown);
-        window.removeEventListener('mousemove', this._onMouseMove);
-        window.removeEventListener('mouseup', this._onMouseUp);
-        window.removeEventListener('keydown', this._onKeyDown);
+    _paint() {
+        const { ctx, canvas, datamap } = this;
+        const { clientWidth, clientHeight } = datamap.container;
+        const ratio = window.devicePixelRatio || 1;
+        const [width, height] = [Math.round(clientWidth * ratio), Math.round(clientHeight * ratio)];
+        if (canvas.width !== width || canvas.height !== height) {
+            Object.assign(canvas, { width, height });
+            Object.assign(canvas.style, { width: `${clientWidth}px`, height: `${clientHeight}px` });
+        }
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        ctx.clearRect(0, 0, clientWidth, clientHeight);
+        if (!datamap.getViewport()) return;
 
-        // Remove inline text input
-        this._removeTextInput();
+        for (const a of this.annotations) {
+            if (a.id !== this.editor?.id) this._paintAnnotation(a);
+        }
+        if (this.draft) this._paintAnnotation(this.draft);
+        this.editor?.position();
 
-        // Cancel pending animation frame
-        if (this._rafId) { cancelAnimationFrame(this._rafId); this._rafId = null; }
+        const accent = getComputedStyle(this.container).getPropertyValue('--dmp-accent-color');
+        if (this.selected && !this.editor) this._paintSelection(this.selected, accent);
+        if (this.snapped) {
+            ctx.beginPath();
+            ctx.arc(...this._toScreen(this.snapped), 7, 0, 2 * Math.PI);
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+    }
+
+    _paintAnnotation(a) {
+        const { ctx } = this;
+        ctx.save();
+        if (a.type === 'text') {
+            const { x, y, w, h, size, font, lines } = this._textBox(a);
+            if (a.backgroundColor) {
+                ctx.fillStyle = a.backgroundColor;
+                ctx.fillRect(x - a.padding, y - a.padding, w + 2 * a.padding, h + 2 * a.padding);
+            }
+            ctx.font = font;
+            ctx.fillStyle = a.color;
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = a.align === 'center' ? 'center' : 'left';
+            const textX = a.align === 'center' ? x + w / 2 : x;
+            lines.forEach((line, i) => ctx.fillText(line, textX, y + size * 1.2 * (i + 0.5)));
+        } else if (a.type === 'arrow') {
+            this._paintArrow(a);
+        } else {
+            ctx.beginPath();
+            if (a.type === 'circle') {
+                ctx.arc(...this._toScreen(a.center), a.radius * this._pixelsPerUnit(a.center), 0, 2 * Math.PI);
+            } else {
+                const [x1, y1] = this._toScreen(a.topLeft);
+                const [x2, y2] = this._toScreen(a.bottomRight);
+                ctx.rect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+            }
+            ctx.globalAlpha = a.fillOpacity;
+            ctx.fillStyle = a.fillColor;
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            if (a.strokeWidth > 0) {
+                ctx.strokeStyle = a.strokeColor;
+                ctx.lineWidth = a.strokeWidth;
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
+    }
+
+    _paintArrow(a) {
+        const { ctx } = this;
+        const [x1, y1] = this._toScreen(a.start);
+        const [x2, y2] = this._toScreen(a.end);
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const head = Math.max(a.arrowheadSize, 3 * a.width);
+        const at = (distance, turn) => [
+            x2 - distance * Math.cos(angle + turn), y2 - distance * Math.sin(angle + turn),
+        ];
+        ctx.strokeStyle = a.color;
+        ctx.fillStyle = a.color;
+        ctx.lineWidth = a.width;
+        ctx.lineCap = 'round';
+        // The line ends within the head, so that the tip is sharp
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(...at(Math.min(head * 0.7, Math.hypot(x2 - x1, y2 - y1)), 0));
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(...at(head, Math.PI / 7));
+        ctx.lineTo(...at(head, -Math.PI / 7));
+        ctx.closePath();
+        ctx.fill();
+    }
+
+    _paintSelection(a, accent) {
+        const { ctx } = this;
+        ctx.save();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1;
+        if (a.type === 'text') {
+            const { x, y, w, h } = this._textBox(a);
+            ctx.strokeRect(x - a.padding, y - a.padding, w + 2 * a.padding, h + 2 * a.padding);
+        }
+        ctx.fillStyle = getComputedStyle(this.container).getPropertyValue('--dmp-panel-background-opaque') || accent;
+        ctx.lineWidth = 1.5;
+        for (const [, x, y] of this._handles(a)) {
+            ctx.beginPath();
+            ctx.arc(x, y, 4.5, 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.stroke();
+        }
+        ctx.restore();
     }
 }
