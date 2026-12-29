@@ -335,6 +335,17 @@ window.widgetChecks = (() => {
       await wait(200);
       ok(!window.injected, 'injected HTML ran');
     },
+
+    // The browser's own look hides the text in dark mode (WebKit)
+    'drop-downs are drawn in the colours of the theme': async () => {
+      const selects = [...document.querySelectorAll('select')];
+      ok(selects.length > 2, `${selects.length} drop-downs`);
+      for (const select of selects) {
+        const style = getComputedStyle(select);
+        same(style.appearance, 'none', `appearance of ${select.id || select.name}`);
+        ok(style.backgroundImage.includes('gradient'), `no arrow in ${select.id || select.name}`);
+      }
+    },
   };
 
   return {
