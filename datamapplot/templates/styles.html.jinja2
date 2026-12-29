@@ -132,6 +132,19 @@
          input[type="number"], input[type="password"], textarea, select):focus {
     border: var(--dmp-input-focus-border);
   }
+  /* WebKit's own select ignores the background above, which hides light text;
+     the arrow is drawn as two strokes, in the colour of the text. */
+  :where(select:not([multiple], [size])) {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 1.8em;
+    background-image:
+      linear-gradient(45deg, transparent 40%, currentColor 40% 60%, transparent 60%),
+      linear-gradient(-45deg, transparent 40%, currentColor 40% 60%, transparent 60%);
+    background-position: right calc(0.6em + 4px) center, right 0.6em center;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+  }
   :where(input[type="checkbox"], input[type="radio"], input[type="range"]) {
     accent-color: var(--dmp-accent-color);
   }
