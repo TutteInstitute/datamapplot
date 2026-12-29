@@ -1,70 +1,36 @@
-/* RESTSearchWidget Styles (colours from the --dmp-* widget theme) */
+/* REST search (the parts are in widget_parts.css) */
 
-.rest-search-input-container {
-    position: relative;
-    display: flex;
-    align-items: center;
-}
-
-/* The input itself uses the shared text-input style. */
 .rest-search-input {
-    flex: 1;
-    min-width: 12em;
-    padding-right: 32px;
-}
-
-.rest-search-loading {
-    position: absolute;
-    right: 32px;
-    display: flex;
-    align-items: center;
-    pointer-events: none;
-}
-
-.rest-search-spinner {
-    width: 14px;
-    height: 14px;
-    border: 2px solid var(--dmp-hover-background);
-    border-top-color: var(--dmp-accent-color);
-    border-radius: 50%;
-    animation: rest-search-spin 0.8s linear infinite;
-}
-
-@keyframes rest-search-spin {
-    0% { transform: rotate(0deg); }
-    100% { transform: rotate(360deg); }
+    min-width: 14em;
+    padding-right: 3em;
 }
 
 .rest-search-clear {
     position: absolute;
-    right: 6px;
-    width: 22px;
-    height: 22px;
-    border: none;
-    background: transparent;
-    color: var(--dmp-text-muted-color);
-    font-size: 18px;
-    line-height: 1;
-    cursor: pointer;
+    right: 2px;
+}
+
+.rest-search-loading {
+    position: absolute;
+    right: 28px;
+    width: 12px;
+    height: 12px;
+    border: 2px solid var(--dmp-hover-background);
+    border-top-color: var(--dmp-accent-color);
     border-radius: 50%;
-    padding: 0;
+    animation: rest-search-spin 0.8s linear infinite;
+    pointer-events: none;
 }
 
-.rest-search-clear:hover {
-    background-color: var(--dmp-hover-background);
-    color: inherit;
+@keyframes rest-search-spin {
+    to { transform: rotate(360deg); }
 }
 
-.rest-search-results-info {
-    margin-top: 6px;
-    font-size: var(--dmp-small-font-size);
-    color: var(--dmp-text-muted-color);
+.rest-search-results-info,
+.rest-search-error {
+    margin-top: calc(var(--dmp-space) / 2);
 }
 
 .rest-search-error {
-    margin-top: 6px;
-    padding-left: 8px;
-    border-left: 3px solid var(--dmp-danger-color);
-    font-size: var(--dmp-small-font-size);
     color: var(--dmp-danger-color);
 }

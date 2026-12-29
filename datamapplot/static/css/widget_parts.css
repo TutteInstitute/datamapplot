@@ -1,0 +1,290 @@
+/* Parts shared by the insides of all widgets (settings: the --dmp-* widget theme).
+
+   A widget lays out its panel with these, and only adds what is particular to it:
+
+   .dmp-heading   title of the panel, with a rule; may hold a button on the right
+   .dmp-section   group of controls or values; .dmp-label is its heading
+   .dmp-field     label and control on one line, aligned over several lines
+   .dmp-list      rows; .dmp-row > .dmp-grow takes the space that is left
+   .dmp-table     names on the left, columns of numbers on the right
+   .dmp-button    also .primary, .danger, .icon, and .active in .dmp-segments
+   .dmp-search    text input with a magnifier
+   .dmp-chevron   points to the right, or .left, .up, .down
+   .dmp-text      running text
+   .dmp-empty     says that there is nothing to show
+   .dmp-scroll    scrolls when its contents do not fit */
+
+.dmp-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--dmp-space);
+    margin-bottom: var(--dmp-space);
+    padding-bottom: calc(var(--dmp-space) / 2);
+    border-bottom: var(--dmp-divider);
+    font-size: var(--dmp-heading-font-size);
+    font-weight: var(--dmp-heading-weight);
+    line-height: 1.4;
+}
+
+.dmp-section + .dmp-section {
+    margin-top: calc(1.5 * var(--dmp-space));
+}
+
+.dmp-label,
+.dmp-field > label {
+    color: var(--dmp-text-muted-color);
+    font-size: var(--dmp-small-font-size);
+    line-height: 1.4;
+}
+
+.dmp-label {
+    margin-bottom: calc(var(--dmp-space) / 2);
+}
+
+.dmp-field {
+    display: grid;
+    grid-template-columns: 5em minmax(0, 1fr);
+    align-items: center;
+    gap: var(--dmp-space);
+}
+
+.dmp-field + .dmp-field {
+    margin-top: calc(var(--dmp-space) / 2);
+}
+
+.dmp-field > input,
+.dmp-field > select,
+.dmp-row > input {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    font-size: var(--dmp-small-font-size);
+}
+
+.dmp-row {
+    display: flex;
+    align-items: center;
+    gap: var(--dmp-space);
+    font-size: var(--dmp-small-font-size);
+    line-height: 1.4;
+}
+
+/* Inside a row, the sizes above are already applied */
+.dmp-row > input,
+.dmp-row > select,
+.dmp-row > .dmp-button,
+.dmp-row > .dmp-label {
+    margin: 0;
+    font-size: inherit;
+}
+
+.dmp-heading .dmp-row {
+    gap: calc(var(--dmp-space) / 2);
+}
+
+.dmp-grow {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dmp-list > .dmp-row {
+    padding: calc(var(--dmp-space) / 4) calc(var(--dmp-space) / 2);
+    border-radius: var(--dmp-control-radius);
+}
+
+.dmp-list > .dmp-row:hover {
+    background: var(--dmp-hover-background);
+}
+
+.dmp-list > .dmp-row.active {
+    box-shadow: inset 0 0 0 1px var(--dmp-accent-color);
+}
+
+.dmp-swatch {
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+    padding: 0;
+    border: none;
+    border-radius: 2px;
+}
+
+button.dmp-swatch {
+    cursor: pointer;
+}
+
+.dmp-muted {
+    color: var(--dmp-text-muted-color);
+}
+
+.dmp-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--dmp-small-font-size);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+    table-layout: fixed;
+}
+
+.dmp-table th,
+.dmp-table td {
+    width: 25%;
+    padding: 1px 0;
+    font-weight: inherit;
+    text-align: right;
+}
+
+.dmp-table th:first-child {
+    width: 50%;
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dmp-table thead th,
+.dmp-table td:last-child {
+    color: var(--dmp-text-muted-color);
+}
+
+.dmp-button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: calc(var(--dmp-space) / 2);
+    padding: calc(var(--dmp-space) / 2) var(--dmp-space);
+    border: var(--dmp-control-border);
+    border-radius: var(--dmp-control-radius);
+    background: transparent;
+    color: inherit;
+    font-size: var(--dmp-small-font-size);
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+/* Small text whatever the size of the heading */
+.dmp-heading > .dmp-row,
+.dmp-heading > .dmp-button {
+    font-size: calc(var(--dmp-small-font-size) / 1.1);
+    font-weight: normal;
+}
+
+.dmp-button:hover {
+    background: var(--dmp-hover-background);
+}
+
+.dmp-button.primary,
+.dmp-button.active {
+    border-color: var(--dmp-accent-color);
+    background: var(--dmp-accent-color);
+    color: var(--dmp-accent-text-color);
+}
+
+.dmp-button.danger:hover {
+    color: var(--dmp-danger-color);
+}
+
+.dmp-button.icon {
+    padding: calc(var(--dmp-space) / 2);
+    border-color: transparent;
+}
+
+.dmp-button:disabled {
+    background: transparent;
+    border-color: currentColor;
+    color: inherit;
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.dmp-button svg {
+    width: 1.2em;
+    height: 1.2em;
+}
+
+/* Buttons for alternatives, joined into one */
+.dmp-segments {
+    display: flex;
+}
+
+.dmp-segments > .dmp-button {
+    flex: 1 0 auto;
+    border-radius: 0;
+}
+
+.dmp-segments > .dmp-button + .dmp-button {
+    border-left: none;
+}
+
+.dmp-segments > .dmp-button:first-child {
+    border-radius: var(--dmp-control-radius) 0 0 var(--dmp-control-radius);
+}
+
+.dmp-segments > .dmp-button:last-child {
+    border-radius: 0 var(--dmp-control-radius) var(--dmp-control-radius) 0;
+}
+
+.dmp-text,
+.dmp-empty {
+    font-size: var(--dmp-small-font-size);
+    line-height: 1.4;
+}
+
+.dmp-empty {
+    color: var(--dmp-text-muted-color);
+}
+
+.dmp-scroll {
+    overflow-y: auto;
+    scrollbar-color: var(--dmp-hover-background) transparent;
+    scrollbar-width: thin;
+}
+
+/* Icons drawn in the colour of the text */
+.dmp-chevron,
+.dmp-search::before {
+    display: inline-block;
+    background: currentColor;
+    -webkit-mask: var(--dmp-icon) center / contain no-repeat;
+    mask: var(--dmp-icon) center / contain no-repeat;
+}
+
+.dmp-chevron {
+    --dmp-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3l5 5-5 5'/%3E%3C/svg%3E");
+    width: 1em;
+    height: 1em;
+}
+
+/* Not with transform, which is for the state of what the chevron is in */
+.dmp-chevron.down { rotate: 90deg; }
+.dmp-chevron.left { rotate: 180deg; }
+.dmp-chevron.up { rotate: 270deg; }
+
+.dmp-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.dmp-search::before {
+    --dmp-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='M10.5 10.5L14 14'/%3E%3C/svg%3E");
+    content: "";
+    position: absolute;
+    left: 8px;
+    width: 1em;
+    height: 1em;
+    color: var(--dmp-text-muted-color);
+    pointer-events: none;
+}
+
+.dmp-search > input {
+    flex: 1;
+    min-width: 0;
+    padding-left: 1.9em;
+}

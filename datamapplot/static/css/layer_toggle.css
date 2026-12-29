@@ -1,67 +1,30 @@
-/* Layer Toggle Widget Styles (colours from the --dmp-* widget theme) */
+/* Layer Toggle (the parts are in widget_parts.css) */
 
-.layer-toggle-title {
-    font-weight: var(--dmp-heading-weight);
-    font-size: 1.1em;
-    margin-bottom: 8px;
-    padding-bottom: 8px;
-    border-bottom: var(--dmp-divider);
-}
-
+/* A row for each layer, aligned over the layers */
 .layers-list {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: auto auto;
+    grid-auto-columns: minmax(80px, 1fr) 2.8em;
+    align-items: center;
+    gap: calc(var(--dmp-space) / 2) var(--dmp-space);
+    font-size: var(--dmp-small-font-size);
+    line-height: 1.4;
 }
 
 .layer-item {
-    padding: 6px 0;
+    display: contents;
 }
 
-.layer-item + .layer-item {
-    border-top: var(--dmp-divider);
-}
-
-.layer-visibility-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 4px;
-}
-
-.layer-checkbox {
-    width: 16px;
-    height: 16px;
+.layer-item > * {
     margin: 0;
-    cursor: pointer;
 }
 
-.layer-label {
-    cursor: pointer;
-    user-select: none;
-}
-
-.layer-opacity-control {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding-left: 24px;
-}
-
-.opacity-label,
-.opacity-value {
-    font-size: var(--dmp-small-font-size);
-    color: var(--dmp-text-muted-color);
-    flex-shrink: 0;
-}
+.layer-item > :nth-child(1) { grid-column: 1; }
+.layer-item > :nth-child(2) { grid-column: 2; }
+.layer-item > :nth-child(3) { grid-column: 3; }
+.layer-item > :nth-child(4) { grid-column: 4; }
 
 .opacity-value {
-    min-width: 35px;
     text-align: right;
-}
-
-.layer-opacity-slider {
-    flex: 1;
-    min-width: 80px;
-    margin: 0;
-    cursor: pointer;
+    font-variant-numeric: tabular-nums;
 }

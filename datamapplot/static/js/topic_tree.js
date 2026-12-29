@@ -49,7 +49,7 @@ class TopicTree {
 
         this.showHideButton = document.createElement('button');
         this.showHideButton.classList.add('topic-tree-close-btn');
-        this.showHideButton.innerHTML = '&#10095;';
+        this.showHideButton.innerHTML = '<span class="dmp-chevron"></span>';
         this.container.appendChild(this.showHideButton);
 
         this.topicTreeContainer = document.createElement('div');

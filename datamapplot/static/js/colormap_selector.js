@@ -340,8 +340,7 @@ class ColormapSelectorTool {
         colorMapSelected.appendChild(this.selectedColorMapText);
 
         const downArrow = document.createElement("span");
-        downArrow.className = "dropdown-arrow";
-        downArrow.innerHTML = "▼";
+        downArrow.className = "dropdown-arrow dmp-chevron down";
         colorMapSelected.appendChild(downArrow);
         this.colorMapDropdown.appendChild(colorMapSelected);
 
@@ -428,7 +427,7 @@ class ColormapSelectorTool {
     }
 
     updateSelectedColorMap() {
-        this.selectedColorSwatch.innerHTML = (this.createColorSwatch(this.selectedColorMap.colors, this.selectedColorMap.kind === "categorical"));
+        this.selectedColorSwatch.innerHTML = (this.createColorSwatch(this.selectedColorMap.swatchColors ?? this.selectedColorMap.colors, this.selectedColorMap.kind === "categorical"));
         this.selectedColorMapText.textContent = this.selectedColorMap.description;
     }
 
@@ -437,7 +436,7 @@ class ColormapSelectorTool {
             const colorMapOption = document.createElement("div");
             colorMapOption.className = "color-map-option";
             colorMapOption.addEventListener('click', (event) => { this.handleColorMapSelection(colorMap) });
-            colorMapOption.innerHTML = `${this.createColorSwatch(colorMap.colors, colorMap.kind === "categorical")} <span class="color-map-text">${escapeHtml(colorMap.description)}</span>`;
+            colorMapOption.innerHTML = `${this.createColorSwatch(colorMap.swatchColors ?? colorMap.colors, colorMap.kind === "categorical")} <span class="color-map-text">${escapeHtml(colorMap.description)}</span>`;
             this.colorMapOptions.appendChild(colorMapOption);
         }
     }
