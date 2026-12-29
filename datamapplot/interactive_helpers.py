@@ -417,6 +417,7 @@ def get_js_dependency_urls(
     enable_colormaps,
     selection_handler=None,
     cdn_url="unpkg.com",
+    extra_js_dependencies=None,
 ):
     """
     Gather the necessary JavaScript dependency URLs for embedding in the HTML template.
@@ -433,6 +434,8 @@ def get_js_dependency_urls(
         The selection handler(s) to use for managing data selection.
     cdn_url : str, optional
         The CDN URL to use for loading external JavaScript libraries.
+    extra_js_dependencies : iterable of str or None, optional
+        Additional JavaScript URLs, in dependency order, for custom plot content.
 
     Returns
     -------
@@ -471,6 +474,11 @@ def get_js_dependency_urls(
                 "The selection_handler must be an instance of SelectionHandlerBase "
                 "or an iterable of SelectionHandlerBase instances."
             )
+
+    if extra_js_dependencies is not None:
+        if isinstance(extra_js_dependencies, str):
+            extra_js_dependencies = [extra_js_dependencies]
+        js_dependency_urls.extend(extra_js_dependencies)
 
     # Without duplicates, and in order: some depend on earlier ones
     return list(dict.fromkeys(js_dependency_urls))
