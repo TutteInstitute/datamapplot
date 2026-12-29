@@ -5,14 +5,14 @@
 {%- if widget.collapsible %}
 <div class="collapsible-wrapper{% if 'stack-box' in widget.html %} stack-box{% endif %}" data-widget-id="{{ widget.widget_id }}">
   <div class="collapsible-header container-box">
-    <span class="collapse-chevron">&#10095;</span>
+    <span class="collapse-chevron dmp-chevron"></span>
     <span class="collapsible-title">{{ widget.title or widget.widget_id }}</span>
   </div>
   <div class="collapsible-content">
     {{ widget.html | safe }}
   </div>
   <button class="collapse-overlay-btn" aria-label="Collapse widget">
-    <span class="collapse-chevron">&#10095;</span>
+    <span class="collapse-chevron dmp-chevron"></span>
   </button>
 </div>
 {%- else %}
@@ -31,7 +31,7 @@
     {%- endfor %}
   </div>
   <div class="drawer-handle left">
-    <span class="icon">▶</span>
+    <span class="icon"><span class="dmp-chevron"></span></span>
   </div>
   {% endif %}
   
@@ -43,7 +43,7 @@
     {%- endfor %}
   </div>
   <div class="drawer-handle right">
-    <span class="icon">◀</span>
+    <span class="icon"><span class="dmp-chevron left"></span></span>
   </div>
   {% endif %}
 
@@ -55,7 +55,7 @@
     {%- endfor %}
   </div>
   <div class="drawer-handle bottom">
-    <span class="icon">▲</span>
+    <span class="icon"><span class="dmp-chevron up"></span></span>
   </div>
   {% endif %}
   
@@ -82,8 +82,8 @@
 
       {% if search and not use_widget_system %}
       <div id="search-container" class="container-box interactive-element">
-        <input autocomplete="off" type="search" id="text-search" placeholder="🔍" />
-        <label id="filter-labels-label" style="font-size:0.8em; display:flex; align-items:center; gap:4px; margin-top:4px; cursor:pointer;">
+        <div class="dmp-search"><input autocomplete="off" type="search" id="text-search" placeholder="Search" /></div>
+        <label id="filter-labels-label" style="font-size:var(--dmp-small-font-size); display:flex; align-items:center; gap:4px; margin-top:4px; cursor:pointer;">
           <input type="checkbox" id="filter-labels-checkbox" />
           Filter labels
         </label>

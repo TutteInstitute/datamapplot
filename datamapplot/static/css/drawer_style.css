@@ -86,7 +86,6 @@
     align-items: center;
     justify-content: center;
     transition: background 0.2s ease, left 0.3s ease-in-out, right 0.3s ease-in-out;
-    font-size: 18px;
     color: var(--dmp-text-muted-color);
     user-select: none;
     pointer-events: auto;
@@ -268,7 +267,6 @@
     .drawer-handle {
         width: 24px;
         height: 60px;
-        font-size: 14px;
     }
 }
 

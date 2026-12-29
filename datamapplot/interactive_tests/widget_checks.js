@@ -112,6 +112,15 @@ window.widgetChecks = (() => {
       for (const h of histograms) {
         ok(h.querySelectorAll('.d3histogram-binFocus').length > 0, `${h.id} shows the selection`);
       }
+      // With all points selected, the bars of the selection cover all others
+      select(where(() => true));
+      for (const h of histograms) {
+        const [bins, selectedBins] = ['bin', 'binFocus'].map(
+          (name) => [...h.querySelectorAll(`.d3histogram-${name}`)].map((e) => e.getAttribute('height'))
+        );
+        same(selectedBins, bins, `${h.id} heights`);
+        ok(bins.some((height) => height > 0), `${h.id} has bars`);
+      }
       datamap.clearSelections();
       for (const h of histograms) same(h.querySelectorAll('.d3histogram-binFocus').length, 0, `${h.id} cleared`);
     },
@@ -252,21 +261,21 @@ window.widgetChecks = (() => {
         $('#new-tag-button').click();
       }
       datamap.clearSelections();
-      const items = $$('#tag-list li');
-      same(items.map((e) => e.querySelector('span').textContent), names, 'names');
-      const colors = items.map((e) => getComputedStyle(e.querySelector('.box')).backgroundColor);
+      const items = $$('#tag-list .dmp-row');
+      same(items.map((e) => e.querySelector('.dmp-grow').textContent), names, 'names');
+      const colors = items.map((e) => getComputedStyle(e.querySelector('.dmp-swatch')).backgroundColor);
       same(colors, ['rgb(18, 52, 86)', 'rgb(18, 52, 86)'], 'colours repeat');
-      items[0].querySelector('.box').click();
+      items[0].querySelector('.dmp-swatch').click();
       same(selected(), [0, 1], 'tag selected');
       same(items.map((e) => e.style.opacity), ['1', '0.25'], 'other tag faded');
-      items[0].querySelector('.box').click();
+      items[0].querySelector('.dmp-swatch').click();
       same(datamap.dataSelectionManager.getItems(), [], 'no selection left');
       select([20, 21]);
-      items[1].querySelector('button').click();
+      items[1].querySelector('.add-to-tag-button').click();
       datamap.clearSelections();
-      items[1].querySelector('.box').click();
+      items[1].querySelector('.dmp-swatch').click();
       same(selected(), [10, 11, 20, 21], 'points added to the tag');
-      items[1].querySelector('.box').click();
+      items[1].querySelector('.dmp-swatch').click();
     },
 
     'the table and the export download the selection': async () => {
@@ -278,8 +287,8 @@ window.widgetChecks = (() => {
         select([0, 1, 7]);
         for (let i = 0; i < 100 && rowCount() < 3; i++) await wait(100);
         same(rowCount(), 3, 'rows');
-        button('#data-table-container', 'Download CSV').click();
-        button('#data-table-container', 'Download JSON').click();
+        button('#data-table-container', 'CSV').click();
+        button('#data-table-container', 'JSON').click();
         $('#export-button').click();
       } finally {
         handlerTools.download = originalDownload;
@@ -298,9 +307,9 @@ window.widgetChecks = (() => {
     'statistics leave out missing values': async () => {
       select([0, 1, 7, 13]);
       const text = $('#stats-content').textContent.replace(/\s+/g, ' ');
-      ok(text.includes('4 of 600 points (0.7%)'), 'size');
-      ok(/score Mean: 10\.00/.test(text), `mean: ${text.slice(0, 600)}`);
-      ok(text.includes('kind-1: 3 (75.0%)'), 'categories');
+      ok(/Number ?4 ?600/.test(text), `size: ${text.slice(0, 200)}`);
+      ok(/score ?Selection ?All ?Mean ?10\.00/.test(text), `mean: ${text.slice(0, 600)}`);
+      ok(/kind-1 ?3 ?75\.0%/.test(text), 'categories');
       datamap.clearSelections();
     },
 

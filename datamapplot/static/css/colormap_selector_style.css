@@ -72,7 +72,6 @@
     width: fit-content;
     gap: 4px;
     padding: 10px;
-    /* font-family: Arial, sans-serif; */
     height: 200px;
     margin: 4px 16px 4px 16px;
   }
@@ -108,7 +107,7 @@
     background: currentColor;
   }
   .colorbar-tick-label {
-    font-size: 12px;
+    font-size: var(--dmp-small-font-size);
   }
   .legend-item {
     display: flex;
@@ -117,5 +116,5 @@
     padding: 4px;
   }
   .legend-label {
-    font-size: 12px;
+    font-size: var(--dmp-small-font-size);
   }

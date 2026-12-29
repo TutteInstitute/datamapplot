@@ -23,99 +23,52 @@ class SelectionControl {
     render() {
         this.container.innerHTML = '';
 
-        // Title
-        const title = document.createElement('div');
-        title.className = 'selection-control-title';
-        title.textContent = 'Selection Control';
-        this.container.appendChild(title);
+        const { idSuffix } = this;
+        const heading = document.createElement('div');
+        heading.className = 'dmp-heading';
+        heading.textContent = 'Selection Control';
+        this.container.appendChild(heading);
 
-        // Selection modes section
-        if (this.options.showModes) {
-            const modesSection = document.createElement('div');
-            modesSection.className = 'selection-control-section';
-
-            const modesLabel = document.createElement('div');
-            modesLabel.className = 'selection-control-label';
-            modesLabel.textContent = 'Selection Mode:';
-            modesSection.appendChild(modesLabel);
-
-            const modesContainer = document.createElement('div');
-            modesContainer.className = 'selection-mode-buttons';
-
-            const modes = [
-                { id: 'replace', label: 'Replace', icon: '◉' },
-                { id: 'add', label: 'Add', icon: '⊕' },
-                { id: 'subtract', label: 'Remove', icon: '⊖' },
-                { id: 'intersect', label: 'Intersect', icon: '∩' }
-            ];
-
-            modes.forEach(mode => {
-                const button = document.createElement('button');
-                button.className = 'selection-mode-button';
-                button.dataset.mode = mode.id;
-                button.innerHTML = `<span class="mode-icon">${mode.icon}</span><span class="mode-label">${mode.label}</span>`;
-                button.title = `${mode.label} selection mode`;
-
-                if (mode.id === this.selectionManager.getSelectionMode()) {
-                    button.classList.add('active');
-                }
-
-                modesContainer.appendChild(button);
-            });
-
-            modesSection.appendChild(modesContainer);
-            this.container.appendChild(modesSection);
-        }
-
-        // Clear selection button
         if (this.options.showClear) {
             const clearButton = document.createElement('button');
-            clearButton.className = 'selection-control-clear-button';
-            clearButton.textContent = 'Clear Selection';
-            clearButton.id = `clear-selection-btn${this.idSuffix}`;
-            this.container.appendChild(clearButton);
+            clearButton.className = 'dmp-button selection-control-clear-button';
+            clearButton.textContent = 'Clear';
+            clearButton.title = 'Clear the selection';
+            clearButton.id = `clear-selection-btn${idSuffix}`;
+            heading.appendChild(clearButton);
         }
 
-        // Selection groups section
+        if (this.options.showModes) {
+            const modes = [
+                { id: 'replace', label: 'Replace' },
+                { id: 'add', label: 'Add' },
+                { id: 'subtract', label: 'Remove' },
+                { id: 'intersect', label: 'Intersect' }
+            ];
+            const current = this.selectionManager.getSelectionMode();
+            const section = document.createElement('div');
+            section.className = 'dmp-section';
+            section.innerHTML = `
+                <div class="dmp-label">Mode</div>
+                <div class="dmp-segments">${modes.map(({ id, label }) => `
+                    <button class="dmp-button selection-mode-button${id === current ? ' active' : ''}"
+                        data-mode="${id}" title="${label} selection mode">${widgetIcons[id]}${label}</button>`).join('')}
+                </div>`;
+            this.container.appendChild(section);
+        }
+
         if (this.options.showGroups) {
-            const groupsSection = document.createElement('div');
-            groupsSection.className = 'selection-control-section';
-
-            const groupsLabel = document.createElement('div');
-            groupsLabel.className = 'selection-control-label';
-            groupsLabel.textContent = 'Selection Groups:';
-            groupsSection.appendChild(groupsLabel);
-
-            // Save group controls
-            const saveGroupContainer = document.createElement('div');
-            saveGroupContainer.className = 'save-group-container';
-
-            const groupInput = document.createElement('input');
-            groupInput.type = 'text';
-            groupInput.id = `group-name-input${this.idSuffix}`;
-            groupInput.className = 'group-name-input';
-            groupInput.placeholder = 'Group name...';
-            groupInput.maxLength = 30;
-
-            const saveButton = document.createElement('button');
-            saveButton.id = `save-group-btn${this.idSuffix}`;
-            saveButton.className = 'save-group-button';
-            saveButton.textContent = 'Save';
-            saveButton.disabled = true;
-
-            saveGroupContainer.appendChild(groupInput);
-            saveGroupContainer.appendChild(saveButton);
-            groupsSection.appendChild(saveGroupContainer);
-
-            // Groups list
-            const groupsList = document.createElement('div');
-            groupsList.id = `selection-groups-list${this.idSuffix}`;
-            groupsList.className = 'selection-groups-list';
-            groupsSection.appendChild(groupsList);
-
-            this.container.appendChild(groupsSection);
-
-            // Render existing groups
+            const section = document.createElement('div');
+            section.className = 'dmp-section';
+            section.innerHTML = `
+                <div class="dmp-label">Groups</div>
+                <div class="dmp-row">
+                    <input type="text" id="group-name-input${idSuffix}" class="group-name-input"
+                        placeholder="Name of the selection" maxlength="30">
+                    <button id="save-group-btn${idSuffix}" class="dmp-button save-group-button" disabled>Save</button>
+                </div>
+                <div id="selection-groups-list${idSuffix}" class="dmp-list dmp-scroll selection-groups-list"></div>`;
+            this.container.appendChild(section);
             this.renderGroupsList();
         }
     }
@@ -129,63 +82,25 @@ class SelectionControl {
         const groups = this.selectionManager.getSelectionGroups();
 
         if (groups.length === 0) {
-            const emptyMsg = document.createElement('div');
-            emptyMsg.className = 'groups-empty-message';
-            emptyMsg.textContent = 'No saved groups';
-            groupsList.appendChild(emptyMsg);
+            groupsList.innerHTML = '<div class="dmp-empty">No saved groups</div>';
             return;
         }
 
+        const colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
+            '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
         groups.forEach((groupName, index) => {
-            const groupItem = document.createElement('div');
-            groupItem.className = 'selection-group-item';
-            if (this.selectionManager.activeGroup === groupName) {
-                groupItem.classList.add('active');
-            }
-
-            const groupInfo = document.createElement('div');
-            groupInfo.className = 'group-info';
-
-            const colorIndicator = document.createElement('span');
-            colorIndicator.className = 'group-color-indicator';
-            const colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
-                '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
-            colorIndicator.style.backgroundColor = colors[index % colors.length];
-
-            const groupLabel = document.createElement('span');
-            groupLabel.className = 'group-label';
-            groupLabel.textContent = groupName;
-
-            const groupCount = document.createElement('span');
-            groupCount.className = 'group-count';
-            const indices = this.selectionManager.getGroupIndices(groupName);
-            groupCount.textContent = `(${indices.size})`;
-
-            groupInfo.appendChild(colorIndicator);
-            groupInfo.appendChild(groupLabel);
-            groupInfo.appendChild(groupCount);
-
-            const groupActions = document.createElement('div');
-            groupActions.className = 'group-actions';
-
-            const loadButton = document.createElement('button');
-            loadButton.className = 'group-action-button load-button';
-            loadButton.textContent = 'Load';
-            loadButton.title = 'Load this selection group';
-            loadButton.dataset.groupName = groupName;
-
-            const deleteButton = document.createElement('button');
-            deleteButton.className = 'group-action-button delete-button';
-            deleteButton.textContent = '×';
-            deleteButton.title = 'Delete this group';
-            deleteButton.dataset.groupName = groupName;
-
-            groupActions.appendChild(loadButton);
-            groupActions.appendChild(deleteButton);
-
-            groupItem.appendChild(groupInfo);
-            groupItem.appendChild(groupActions);
-            groupsList.appendChild(groupItem);
+            const row = document.createElement('div');
+            row.className = 'dmp-row selection-group-item';
+            row.classList.toggle('active', this.selectionManager.activeGroup === groupName);
+            row.innerHTML = `
+                <span class="dmp-swatch" style="background-color: ${colors[index % colors.length]}"></span>
+                <span class="dmp-grow group-label"></span>
+                <span class="dmp-muted">${this.selectionManager.getGroupIndices(groupName).size}</span>
+                <button class="dmp-button load-button" title="Load this selection group">Load</button>
+                <button class="dmp-button icon danger delete-button" title="Delete this group">${widgetIcons.close}</button>`;
+            row.querySelector('.group-label').textContent = groupName;
+            row.querySelectorAll('button').forEach(button => { button.dataset.groupName = groupName; });
+            groupsList.appendChild(row);
         });
     }
 
