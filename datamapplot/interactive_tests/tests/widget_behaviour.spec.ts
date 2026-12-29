@@ -3,13 +3,14 @@ import { test, expect } from '../utils/fixtures';
 
 // How the widgets and selection handlers behave, on the pages built by
 // widget_behaviour.py and, for options other than the defaults,
-// widget_options.py (via the Python test suite). The checks themselves are in
-// widget_checks.js and option_checks.js and run inside the page. Desktop
-// layouts only.
+// widget_options.py and widget_explore.py (via the Python test suite). The checks
+// themselves are in widget_checks.js, option_checks.js and explore_checks.js and
+// run inside the page. Desktop layouts only.
 
 const PAGES = [
   { name: 'widget_behaviour', title: 'widgets behave as documented', scripts: ['widget_checks.js'] },
   { name: 'widget_options', title: 'widget options work', scripts: ['widget_checks.js', 'option_checks.js'] },
+  { name: 'widget_explore', title: 'filters, details and stories work', scripts: ['widget_checks.js', 'explore_checks.js'] },
 ];
 
 for (const { name: pageName, title, scripts } of PAGES) test(title, async ({ page }, testInfo) => {

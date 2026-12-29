@@ -198,7 +198,7 @@ class TapToInspectManager {
             content = await content;
             if (token !== this._showToken) return; // superseded or dismissed
         }
-        if (!content && !hasAction) return;
+        if (!content && !hasAction && this.datamap.getPointActions().length === 0) return;
         this._open(content, info, event, hasAction);
     }
 
@@ -209,6 +209,16 @@ class TapToInspectManager {
         this._currentInfo = { index: info.index, picked: true, layer: null };
         this._currentEvent = event;
         this.actionButton.style.display = hasAction ? 'block' : 'none';
+        this.otherActions.replaceChildren(...this.datamap.getPointActions().map(({ label, run }) => {
+            const button = document.createElement('button');
+            button.className = 'tap-inspect-action';
+            button.textContent = label;
+            button.addEventListener('click', () => {
+                run(this._currentInfo.index);
+                this.hide();
+            });
+            return button;
+        }));
         this.card.classList.add('visible');
         this.lastOpenTime = Date.now();
     }
@@ -265,6 +275,8 @@ class TapToInspectManager {
         this.card.appendChild(closeButton);
         this.card.appendChild(this.contentElement);
         this.card.appendChild(this.actionButton);
+        this.otherActions = document.createElement('div');
+        this.card.appendChild(this.otherActions);
         document.body.appendChild(this.card);
     }
 

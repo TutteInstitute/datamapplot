@@ -1,0 +1,43 @@
+/* Point details (the parts are in widget_parts.css) */
+
+.stack .point-detail-container {
+    width: 20em;
+}
+
+.point-detail-container.point-detail-closed {
+    display: none;
+}
+
+.stack .point-detail-content {
+    max-height: 32vh;
+}
+
+.point-detail-content > * + * {
+    margin-top: calc(var(--dmp-space) / 2);
+}
+
+.point-detail-content > .dmp-field {
+    align-items: start;
+}
+
+.point-detail-content .dmp-label {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.point-detail-value {
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.point-detail-main {
+    margin-bottom: var(--dmp-space);
+}
+
+.point-detail-image {
+    display: block;
+    max-width: 100%;
+    max-height: 24vh;
+    margin: 0 auto;
+    border-radius: var(--dmp-control-radius);
+}

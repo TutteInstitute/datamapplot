@@ -9,12 +9,6 @@
     pointer-events: auto;
 }
 
-/* Un-flip content inside bottom stacks (same pattern as .stack-box) */
-.stack.bottom-left .collapsible-wrapper,
-.stack.bottom-right .collapsible-wrapper {
-    transform: scaleY(-1);
-}
-
 /* --- Overlay toggle button (visible when expanded) --- */
 .collapse-overlay-btn {
     position: absolute;

@@ -61,6 +61,22 @@ const handlerTools = {
     ));
   },
 
+  /**
+   * The address in the metadata as one that is safe to open, or null. Scripts
+   * ("javascript:") are not, nor are pages inside of the address ("data:").
+   * @param {boolean} options.image  Whether it is for an image, which may be
+   *   inside of the address.
+   */
+  safeUrl(value, { image = false } = {}) {
+    const text = String(value ?? '').trim();
+    if (!text) return null;
+    let url;
+    try { url = new URL(text, document.baseURI); } catch (error) { return null; }
+    const isSafe = ['http:', 'https:', 'file:', 'blob:', 'mailto:'].includes(url.protocol)
+      || (image && /^data:image\//i.test(url.href));
+    return isSafe ? url.href : null;
+  },
+
   /** Up to n random elements, in random order. */
   sample(items, n) {
     const shuffled = Array.from(items);

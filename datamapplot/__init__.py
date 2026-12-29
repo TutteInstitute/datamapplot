@@ -3,6 +3,7 @@ from datamapplot.plot_rendering import render_plot
 from datamapplot.interactive_rendering import render_html
 from datamapplot.fields import Field
 from datamapplot.annotations import Arrow, Circle, Rectangle, TextNote
+from datamapplot.story import StoryView
 from datamapplot.widgets import (
     WidgetBase,
     WidgetContext,
@@ -18,6 +19,9 @@ from datamapplot.widgets import (
     MiniMapWidget,
     RESTSearchWidget,
     AnnotationWidget,
+    FilterWidget,
+    PointDetailWidget,
+    StoryWidget,
 )
 from datamapplot.widget_helpers import (
     WidgetConfig,
@@ -68,6 +72,10 @@ __all__ = [
     "MiniMapWidget",
     "RESTSearchWidget",
     "AnnotationWidget",
+    "FilterWidget",
+    "PointDetailWidget",
+    "StoryWidget",
+    "StoryView",
     # Annotations
     "TextNote",
     "Arrow",

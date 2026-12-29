@@ -10,7 +10,7 @@ import html
 import json
 import re
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -22,7 +22,14 @@ from pandas.api.types import (
 
 from datamapplot.annotations import annotations_for_page, read_annotations
 from datamapplot.config import ConfigManager
-from datamapplot.fields import Field, read_values, split_by_category
+from datamapplot.fields import (
+    Field,
+    filter_field,
+    filter_for_page,
+    read_values,
+    split_by_category,
+)
+from datamapplot.story import StoryView
 
 cfg = ConfigManager()
 
@@ -103,11 +110,15 @@ class WidgetContext:
 
     points : pd.DataFrame
         The position (``x``, ``y``) and colour of each point.
+
+    widgets : tuple of WidgetBase
+        All widgets of the plot, for widgets that work with others.
     """
 
     metadata: pd.DataFrame
     labels: pd.DataFrame
     points: pd.DataFrame
+    widgets: tuple = ()
 
     @property
     def n_points(self):
@@ -166,6 +177,22 @@ def _point_indices(members, n_points, what):
 def _js_options(options):
     """Write options as the properties of an object in JavaScript."""
     return "".join(f"{name}: {_to_js(value)},\n        " for name, value in options.items())
+
+
+def _create_widget_js(class_name, widget, options):
+    """JavaScript that creates a widget in its container, and registers it.
+
+    The options are those given, and what ``prepare`` has returned.
+    """
+    widget_id = _to_js(widget.widget_id)
+    return f"""
+(function() {{
+    const container = document.getElementById({_to_js(widget.get_container_id())});
+    const options = {{ ...{_to_js(options)}, ...window.widgetData?.widgets?.[{widget_id}] }};
+    window.datamap.widgets = window.datamap.widgets || {{}};
+    window.datamap.widgets[{widget_id}] = new {class_name}(container, options, window.datamap);
+}})();
+"""
 
 
 def _suffix_ids(text, ids, suffix):
@@ -252,6 +279,11 @@ class WidgetBase:
         # Tells apart the elements inside several widgets of one kind; set by
         # assign_widget_ids when rendering. Empty for the first one.
         self.instance_suffix = ""
+
+    @property
+    def needs_d3(self):
+        """Whether the page has to have d3 for this widget, e.g. to format values."""
+        return False
 
     def prepare(self, context):
         """Prepare the widget for a plot, before it is rendered.
@@ -1461,16 +1493,17 @@ class ColormapSelectorWidget(WidgetBase):
     def prepare(self, context):
         """Check that there is such an initial colormap."""
         self._initial_field = None
-        if self.initial_colormap is None:
-            return
+        if self.initial_colormap is not None:
+            self._initial_field = self.find_colormap(self.initial_colormap)
+
+    def find_colormap(self, name):
+        """The key on the page of a colormap, by its field or the name shown."""
         colormaps = self.page_colormaps or []
         for colormap in colormaps:
-            names = [colormap.get(k) for k in ("metadataField", "description", "field")]
-            if self.initial_colormap in names:
-                self._initial_field = colormap["field"]
-                return
+            if name in [colormap.get(k) for k in ("metadataField", "description", "field")]:
+                return colormap["field"]
         raise ValueError(
-            f"There is no colormap {self.initial_colormap!r}. Available colormaps: "
+            f"There is no colormap {name!r}. Available colormaps: "
             + (", ".join(str(c["description"]) for c in colormaps) or "none")
         )
 
@@ -2096,7 +2129,6 @@ class MiniMapWidget(WidgetBase):
                 mapColors: {json.dumps(self.use_map_colors)},
                 highlightSelection: {json.dumps(self.highlight_selection)},
                 maxPoints: {json.dumps(self.max_points)},
-                mirrorY: {str("bottom" in self.location and "drawer" not in self.location).lower()},
                 resizable: {str(self.resizable).lower()},
             }}
         );
@@ -2484,3 +2516,351 @@ class AnnotationWidget(WidgetBase):
                 "persist": self.persist,
             },
         }
+
+
+class FilterWidget(WidgetBase):
+    """Controls to select points by their metadata.
+
+    There is a control for each field: a slider with two handles for numbers and
+    dates, a list to tick for categories, and a search box for text. Points have to
+    pass the filters of all fields, and are selected together with what is selected
+    elsewhere, e.g. with the lasso. Whatever the selection mode is, a filter
+    replaces its own previous result. Points without a value do not pass a filter,
+    unless "(missing)" is ticked.
+
+    Parameters
+    ----------
+    fields : str, Field or list
+        The metadata columns to filter by: names of columns of
+        ``extra_point_data``, or :class:`~datamapplot.Field` objects, which can set
+        the name to show, the format, and with ``kind`` the type of control.
+
+    initial : dict, optional
+        The filters to start with, by the name of the field. For numbers and dates
+        ``(from, to)``, where None leaves an end open; for categories a value or a
+        list of values, where None stands for missing ones; for text the text to
+        find. For example ``{"year": (2015, None), "kind": ["book", "paper"]}``.
+
+    show_counts : bool, optional
+        Whether to show how many points there are in each category, given the
+        filters of the other fields. Default is True.
+
+    title : str, optional
+        The heading. Default is "Filters".
+
+    **kwargs
+        Additional keyword arguments passed to WidgetBase
+    """
+
+    dependencies = ["js:filter", "css:filter"]
+
+    @cfg.complete(unconfigurable={"self", "fields", "initial"})
+    def __init__(
+        self, fields, initial=None, show_counts=True, title="Filters", **kwargs
+    ):
+        kwargs.setdefault("widget_id", "filter")
+        kwargs.setdefault("location", "top-right")
+        kwargs.setdefault("order", 1)
+        super().__init__(title=title, **kwargs)
+
+        fields = [fields] if isinstance(fields, (str, Field)) else fields
+        self.fields = [Field.of(field) for field in fields]
+        names = [field.name for field in self.fields]
+        if not names:
+            raise ValueError("fields must name at least one column")
+        if len(set(names)) < len(names):
+            raise ValueError("fields must not name a column twice")
+        self.initial = dict(initial or {})
+        self._check_names(self.initial)
+        self.show_counts = show_counts
+        self._initial_filters = {}
+
+    @property
+    def needs_d3(self):
+        return any(field.format for field in self.fields)
+
+    def _check_names(self, filters):
+        names = [field.name for field in self.fields]
+        for name in filters:
+            if name not in names:
+                raise ValueError(
+                    f"There is no filter for {name!r}. The fields to filter by are: "
+                    + ", ".join(str(field) for field in names)
+                )
+
+    def prepare(self, context):
+        self._initial_filters = self.page_filters(self.initial, context.metadata)
+        fields = [filter_field(field, context.metadata) for field in self.fields]
+        return {"fields": fields}
+
+    def page_filters(self, filters, metadata):
+        """Check filters given as for ``initial``, and convert them for the page.
+
+        Parameters
+        ----------
+        filters : dict
+            Filters by the name of the field.
+        metadata : pd.DataFrame
+            The point metadata.
+
+        Returns
+        -------
+        dict
+            The ``filters`` of the state of this widget in JavaScript.
+        """
+        self._check_names(filters)
+        fields = {field.name: field for field in self.fields}
+        return {
+            str(name): filter_for_page(fields[name], value, metadata)
+            for name, value in filters.items()
+        }
+
+    @property
+    def html(self):
+        return (
+            f'<div id="{self.get_container_id()}" '
+            'class="container-box filter-container"></div>'
+        )
+
+    @property
+    def javascript(self):
+        options = {
+            "key": self.get_container_id(),
+            "title": self.title or "",
+            "initial": self._initial_filters,
+            "showCounts": self.show_counts,
+        }
+        return _create_widget_js("FilterWidget", self, options)
+
+
+class PointDetailWidget(WidgetBase):
+    """A panel with the metadata of the point that was clicked.
+
+    It stays open until it is closed or another point is clicked, and the point is
+    marked on the map. In a corner of the page, the panel is only there while it
+    shows a point. An ``on_click`` action of the plot still takes place. On touch
+    screens, the card shown for a tap gets a button that opens the panel.
+
+    Parameters
+    ----------
+    fields : str, Field or list, optional
+        The metadata columns to show, as names or :class:`~datamapplot.Field`
+        objects. The first one is the main text, and the others are listed below it
+        with their labels. With a ``template``, how to format the columns in it.
+        Default is None: the hover text and all other columns.
+
+    template : str, optional
+        HTML to show instead, in which ``{column}`` stands for the value of that
+        column, as in ``hover_text_html_template``. Values are plain text, unless
+        they are a ``Field`` with ``html=True`` among the ``fields``.
+
+    image_field : str or Field, optional
+        The column with the address of an image of each point, or the image itself
+        as a ``data:`` address.
+
+    link_field : str or Field, optional
+        The column with the address of a page about each point. The label of a
+        ``Field`` is the text of the link; by default, "Open link".
+
+    title : str, optional
+        The heading. Default is "Details".
+
+    placeholder : str, optional
+        What to show in a drawer while no point is chosen.
+
+    **kwargs
+        Additional keyword arguments passed to WidgetBase
+    """
+
+    dependencies = ["js:point_detail", "css:point_detail"]
+
+    @cfg.complete(unconfigurable={"self", "fields", "template"})
+    def __init__(
+        self,
+        fields=None,
+        template=None,
+        image_field=None,
+        link_field=None,
+        title="Details",
+        placeholder="Click on a point to see its details",
+        **kwargs,
+    ):
+        kwargs.setdefault("widget_id", "point-detail")
+        kwargs.setdefault("location", "top-right")
+        kwargs.setdefault("order", 2)
+        super().__init__(title=title, **kwargs)
+
+        if isinstance(fields, (str, Field)):
+            fields = [fields]
+        self.fields = None if fields is None else [Field.of(field) for field in fields]
+        self.template = template
+        self.image_field = None if image_field is None else Field.of(image_field)
+        self.link_field = None if link_field is None else Field.of(link_field)
+        self.placeholder = placeholder
+        self._page_options = {}
+
+    @property
+    def needs_d3(self):
+        return any(field.format for field in self.fields or [])
+
+    def prepare(self, context):
+        metadata = context.metadata
+        for name in re.findall(r"\{([^{}]+)\}", self.template or ""):
+            if name not in metadata.columns:
+                Field(name).resolve(metadata)  # raises
+        special = [f for f in (self.image_field, self.link_field) if f is not None]
+        fields = self.fields
+        if fields is None:
+            names = [name for name in metadata.columns if name != "hover_text"]
+            if "hover_text" in metadata.columns:
+                names.insert(0, "hover_text")
+            shown_otherwise = {field.name for field in special}
+            fields = [Field(name) for name in names if name not in shown_otherwise]
+            # Without any metadata, there is an empty column of hover text
+            if metadata.empty or not (fields or special):
+                raise ValueError(
+                    "There are no details of points to show. Give the plot a "
+                    "hover_text or extra_point_data."
+                )
+        link = self.link_field
+        if link is not None:
+            link = replace(link, label=link.label or "Open link")
+
+        def for_page(field):
+            return None if field is None else field.resolve(metadata).to_dict()
+
+        self._page_options = {
+            "fields": [for_page(field) for field in fields],
+            "image": for_page(self.image_field),
+            "link": for_page(link),
+        }
+
+    @property
+    def html(self):
+        return (
+            f'<div id="{self.get_container_id()}" '
+            'class="container-box point-detail-container"></div>'
+        )
+
+    @property
+    def javascript(self):
+        options = {
+            "title": self.title or "",
+            "template": self.template,
+            "placeholder": self.placeholder,
+            **self._page_options,
+        }
+        return _create_widget_js("PointDetailWidget", self, options)
+
+
+class StoryWidget(WidgetBase):
+    """Leads readers through views of the map, each with a text.
+
+    Readers go forward and back with buttons. In between they can explore the map
+    on their own; the next view then applies as a whole.
+
+    Parameters
+    ----------
+    views : list of StoryView or dict, optional
+        The views, in order: :class:`~datamapplot.StoryView` objects, or
+        dictionaries with the same options. The first one applies when the plot
+        opens. Default is None, for a panel that only has ``share_link``.
+
+    autoplay : float, optional
+        Go to the next view after this many seconds, until the last one or until
+        the reader moves the map or uses the buttons. Readers whose system is set to
+        reduce motion have to start it. Default is None: only with the buttons.
+
+    share_link : bool, optional
+        Whether to have a button that copies a link to the page as it is at that
+        moment: the part of the map that is shown, and what has been set in the
+        widgets, such as the search, filters, colormap and groups. Lasso selections
+        and annotations are not part of it. Plots in notebooks do not have an
+        address, so they do not show the button. Default is False.
+
+    **kwargs
+        Additional keyword arguments passed to WidgetBase
+    """
+
+    dependencies = ["js:story", "css:story"]
+
+    @cfg.complete(unconfigurable={"self", "views"})
+    def __init__(self, views=None, autoplay=None, share_link=False, **kwargs):
+        kwargs.setdefault("widget_id", "story")
+        kwargs.setdefault("location", "bottom-left")
+        kwargs.setdefault("order", 1)
+        super().__init__(**kwargs)
+
+        if isinstance(views, (StoryView, dict)):
+            views = [views]
+        self.views = [StoryView.of(view) for view in views or []]
+        if not self.views and not share_link:
+            raise ValueError("A story needs views, or share_link=True.")
+        if autoplay is not None and not autoplay > 0:
+            raise ValueError(f"autoplay must be more than 0 seconds, not {autoplay!r}.")
+        self.autoplay = autoplay
+        self.share_link = share_link
+        self._page_views = []
+
+    def prepare(self, context):
+        self._page_views = [
+            {
+                "name": view.name,
+                "text": view.text,
+                "html": view.html,
+                "bounds": view.page_bounds(context),
+                "states": self._widget_states(view, context),
+            }
+            for view in self.views
+        ]
+
+    @staticmethod
+    def _widget_states(view, context):
+        """The states of the widgets that a view sets, by widget id."""
+
+        def find(widget_class, option):
+            found = [w for w in context.widgets if isinstance(w, widget_class)]
+            if not found:
+                raise ValueError(
+                    f"The view {view.name!r} has {option}, which needs a "
+                    f"{widget_class.__name__} among the widgets of the plot. To keep "
+                    "it from being shown, give it visible=False."
+                )
+            return found
+
+        states = {}
+        if view.colormap is not None:
+            widget = find(ColormapSelectorWidget, "a colormap")[0]
+            states[widget.widget_id] = {"colormap": widget.find_colormap(view.colormap)}
+        if view.search is not None:
+            widget = find(SearchWidget, "a search")[0]
+            states[widget.widget_id] = {"query": view.search}
+        if view.filters is not None:
+            widgets = find(FilterWidget, "filters")
+            for name, value in view.filters.items():
+                widget = next(
+                    (w for w in widgets if name in [field.name for field in w.fields]),
+                    widgets[0],  # which raises an error with its fields
+                )
+                state = states.setdefault(widget.widget_id, {"filters": {}})
+                state["filters"].update(
+                    widget.page_filters({name: value}, context.metadata)
+                )
+        return states
+
+    @property
+    def html(self):
+        return (
+            f'<div id="{self.get_container_id()}" '
+            'class="container-box story-container"></div>'
+        )
+
+    @property
+    def javascript(self):
+        options = {
+            "id": self.widget_id,
+            "views": self._page_views,
+            "autoplay": self.autoplay,
+            "shareLink": self.share_link,
+        }
+        return _create_widget_js("StoryWidget", self, options)

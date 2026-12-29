@@ -1,0 +1,84 @@
+/* Filters (the parts are in widget_parts.css) */
+
+.filter-container {
+    min-width: 14em;
+}
+
+.stack .filter-container {
+    width: 16em;
+}
+
+.filter-label {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--dmp-space);
+}
+
+.filter-values {
+    color: var(--dmp-text-color);
+    font-variant-numeric: tabular-nums;
+}
+
+.filter-list {
+    max-height: 10em;
+}
+
+.filter-list > .dmp-row {
+    cursor: pointer;
+}
+
+.filter-list > .dmp-row > input {
+    flex-shrink: 0;
+    width: auto;
+}
+
+.filter-list > .filter-none {
+    opacity: 0.5;
+}
+
+.filter-container .dmp-search > input {
+    margin: 0;
+    font-size: var(--dmp-small-font-size);
+}
+
+.filter-container .dmp-search::before {
+    font-size: var(--dmp-small-font-size);
+}
+
+.filter-status {
+    margin-top: calc(1.5 * var(--dmp-space));
+}
+
+/* Two sliders on one track, of which only the handles take the pointer */
+.filter-range {
+    position: relative;
+    height: 14px;
+    background: linear-gradient(var(--dmp-hover-background) 0 0) center / 100% 4px no-repeat;
+}
+
+.filter-range::before {
+    content: "";
+    position: absolute;
+    top: 5px;
+    left: var(--filter-from);
+    right: calc(100% - var(--filter-to));
+    height: 4px;
+    background: var(--dmp-accent-color);
+}
+
+.filter-container .filter-range > input[type="range"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    margin: 0;
+    background: none;
+    pointer-events: none;
+}
+
+.filter-container .filter-range > input[type="range"]::-webkit-slider-thumb {
+    pointer-events: auto;
+}
+
+.filter-container .filter-range > input[type="range"]::-moz-range-thumb {
+    pointer-events: auto;
+}
